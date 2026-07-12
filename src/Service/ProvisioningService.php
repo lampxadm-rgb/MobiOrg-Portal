@@ -1,0 +1,819 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Service;
+
+use App\Core\Database;
+
+/**
+ * ProvisioningService — Orchestrates Docker container provisioning for each org.
+ *
+ * Flow:
+ *   1. Generate docker-compose.{slug}.yml from compose.template.yml
+ *   2. Generate .env for the container (bootstrap: DB creds, Discord, bot_secret, …)
+ *   3. docker compose up -d → start container dsc-{slug}
+ *   4. Wait for container to be healthy
+ *   5. Get container IP on dsc-net
+ *   6. Update orgs.internal_host, provisioning_state=active
+ *   7. certbot --expand to add {slug}.{BASE_DOMAIN} to the SAN cert
+ *   8. Generate Apache vhost → a2ensite + systemctl reload apache2
+ *   9. Activate org (status=active)
+ *
+ * Idempotency: re-provisioning an already-active org regenerates docker-compose
+ * + docker compose up -d (no duplicates); --force-recreate is used on reprovision.
+ *
+ * Security note: docker, certbot, a2ensite, a2dissite, systemctl require root.
+ * The web user must have passwordless sudo for these commands via sudoers.
+ */
+class ProvisioningService
+{
+    private ?OrgService $orgService;
+    private ?Database $db;
+
+    public function __construct(?OrgService $orgService = null, ?Database $db = null)
+    {
+        $this->orgService = $orgService;
+        $this->db = $db;
+    }
+
+    // =========================================================================
+    // Main orchestration
+    // =========================================================================
+
+    /**
+     * Full provisioning orchestration for an org.
+     *
+     * @param int $orgId Org ID
+     * @return array{success: bool, message: string, steps: array<int, array>}
+     */
+    public function provision(int $orgId): array
+    {
+        $org = $this->orgService()->getOrgById($orgId);
+        if ($org === null) {
+            return [
+                'success' => false,
+                'message' => trans('org.errors.not_found'),
+                'steps'   => [],
+            ];
+        }
+
+        $isReprovision = ($org['provisioning_state'] ?? '') === 'active';
+        $steps = [];
+
+        $this->orgService()->updateProvisioningState($orgId, 'provisioning');
+        $steps[] = ['step' => 'state', 'success' => true, 'message' => 'provisioning'];
+
+        // 1. Generate docker-compose.yml
+        try {
+            $compose = $this->generateDockerCompose($org);
+            $composePath = $this->writeInstanceFile($org['slug'], 'docker-compose.yml', $compose);
+            $steps[] = ['step' => 'compose', 'success' => true, 'message' => $composePath];
+        } catch (\Throwable $e) {
+            $this->orgService()->updateProvisioningState($orgId, 'failed');
+            $steps[] = ['step' => 'compose', 'success' => false, 'message' => $e->getMessage()];
+            return ['success' => false, 'message' => $e->getMessage(), 'steps' => $steps];
+        }
+
+        // 2. Generate container .env
+        try {
+            $env = $this->generateContainerEnv($org);
+            $envPath = $this->writeInstanceFile($org['slug'], '.env', $env);
+            $steps[] = ['step' => 'env', 'success' => true, 'message' => $envPath];
+        } catch (\Throwable $e) {
+            $this->orgService()->updateProvisioningState($orgId, 'failed');
+            $steps[] = ['step' => 'env', 'success' => false, 'message' => $e->getMessage()];
+            return ['success' => false, 'message' => $e->getMessage(), 'steps' => $steps];
+        }
+
+        // 3. docker compose up -d
+        $upResult = $this->dockerComposeUp($org['slug'], $isReprovision);
+        $steps[] = ['step' => 'docker_up', 'success' => $upResult['success'], 'message' => $upResult['output']];
+        if (!$upResult['success']) {
+            $this->orgService()->updateProvisioningState($orgId, 'failed');
+            return ['success' => false, 'message' => $upResult['output'], 'steps' => $steps];
+        }
+
+        // 4. Wait for container healthy
+        $healthy = $this->waitForContainerHealthy($org['slug']);
+        $steps[] = ['step' => 'wait', 'success' => $healthy, 'message' => $healthy ? 'healthy' : 'timeout'];
+        if (!$healthy) {
+            $this->orgService()->updateProvisioningState($orgId, 'failed');
+            return ['success' => false, 'message' => 'Container health check timeout', 'steps' => $steps];
+        }
+
+        // 5. Get container IP
+        $ip = $this->getContainerIp($org['slug']);
+        $steps[] = ['step' => 'ip', 'success' => $ip !== null, 'message' => $ip ?? 'not found'];
+        if ($ip === null) {
+            $this->orgService()->updateProvisioningState($orgId, 'failed');
+            return ['success' => false, 'message' => 'Could not determine container IP', 'steps' => $steps];
+        }
+
+        // 6. Update container info + provisioning state
+        $this->orgService()->updateContainerInfo($orgId, $ip, 80);
+        $this->orgService()->updateProvisioningState($orgId, 'active');
+        $steps[] = ['step' => 'container_info', 'success' => true, 'message' => $ip . ':80'];
+
+        // 7. Expand TLS certificate
+        $certResult = $this->expandCertificate($org['slug']);
+        $steps[] = ['step' => 'certbot', 'success' => $certResult['success'], 'message' => $certResult['output']];
+        if (!$certResult['success']) {
+            // Certificate expansion failed — org is running but not reachable via HTTPS.
+            // Mark as failed but don't tear down the container.
+            $this->orgService()->updateProvisioningState($orgId, 'failed');
+            return ['success' => false, 'message' => 'Certificate expansion failed: ' . $certResult['output'], 'steps' => $steps];
+        }
+
+        // 8. Generate + 9. enable vhost
+        try {
+            $vhost = $this->generateVhost($org, $ip);
+            $written = $this->writeVhost($org['slug'], $vhost);
+            $steps[] = ['step' => 'vhost', 'success' => $written, 'message' => $written ? 'written' : 'write failed'];
+            if (!$written) {
+                $this->orgService()->updateProvisioningState($orgId, 'failed');
+                return ['success' => false, 'message' => 'Failed to write vhost', 'steps' => $steps];
+            }
+        } catch (\Throwable $e) {
+            $this->orgService()->updateProvisioningState($orgId, 'failed');
+            $steps[] = ['step' => 'vhost', 'success' => false, 'message' => $e->getMessage()];
+            return ['success' => false, 'message' => $e->getMessage(), 'steps' => $steps];
+        }
+
+        $enableResult = $this->enableVhost($org['slug']);
+        $steps[] = ['step' => 'enable', 'success' => $enableResult['success'], 'message' => $enableResult['output']];
+        if (!$enableResult['success']) {
+            $this->orgService()->updateProvisioningState($orgId, 'failed');
+            return ['success' => false, 'message' => 'Failed to enable vhost: ' . $enableResult['output'], 'steps' => $steps];
+        }
+
+        // 10. Activate org
+        $this->orgService()->activateOrg($orgId);
+        $steps[] = ['step' => 'activate', 'success' => true, 'message' => 'active'];
+
+        return [
+            'success' => true,
+            'message' => trans('org.provision_success'),
+            'steps'   => $steps,
+        ];
+    }
+
+    /**
+     * Deprovision an org: stop+remove container, disable vhost.
+     * Org DB data is preserved.
+     *
+     * @param int $orgId Org ID
+     * @return array{success: bool, message: string, steps: array<int, array>}
+     */
+    public function deprovision(int $orgId): array
+    {
+        $org = $this->orgService()->getOrgById($orgId);
+        if ($org === null) {
+            return [
+                'success' => false,
+                'message' => trans('org.errors.not_found'),
+                'steps'   => [],
+            ];
+        }
+
+        $steps = [];
+
+        // 1. docker compose down -v
+        $downResult = $this->dockerComposeDown($org['slug']);
+        $steps[] = ['step' => 'docker_down', 'success' => $downResult['success'], 'message' => $downResult['output']];
+
+        // 2. Disable vhost
+        $disableResult = $this->disableVhost($org['slug']);
+        $steps[] = ['step' => 'disable_vhost', 'success' => $disableResult['success'], 'message' => $disableResult['output']];
+
+        // 3. Update DB state
+        $this->orgService()->updateProvisioningState($orgId, 'queued');
+        $this->orgService()->updateContainerInfo($orgId, '', 80);
+        $steps[] = ['step' => 'state', 'success' => true, 'message' => 'deprovisioned'];
+
+        return [
+            'success' => true,
+            'message' => trans('org.deprovision_success'),
+            'steps'   => $steps,
+        ];
+    }
+
+    // =========================================================================
+    // File generation
+    // =========================================================================
+
+    /**
+     * Generate docker-compose.yml content from the template.
+     *
+     * @param array $org Org row
+     * @return string Compiled YAML
+     */
+    public function generateDockerCompose(array $org): string
+    {
+        $templatePath = $this->getDockerDir() . '/compose.template.yml';
+        $template = file_get_contents($templatePath);
+        if ($template === false) {
+            throw new \RuntimeException('compose.template.yml not found at ' . $templatePath);
+        }
+
+        $slug = $org['slug'];
+        // PostgreSQL identifiers cannot contain hyphens — replace with underscores
+        $dbSlug = str_replace('-', '_', $slug);
+        $dbName = 'dsc_org_' . $dbSlug;
+        $dbUser = 'dsc_' . $dbSlug;
+        $dbPassword = bin2hex(random_bytes(16));
+        $guildId = (string)($org['discord_guild_id'] ?? '');
+        $botSecret = $org['bot_secret'] ?? '';
+
+        $baseDomain = $_ENV['BASE_DOMAIN'] ?? 'dsc.mywire.org';
+        $redirectUri = 'https://' . $slug . '.' . $baseDomain . '/callback';
+
+        $sshKeyPath = $_ENV['SSH_KEY_PORTAL'] ?? '/var/www/.ssh/id_dsc_portal_prod';
+        $dscRepoUrl = $_ENV['DSC_REPO_URL'] ?? '';
+        $dscRepoBranch = $_ENV['DSC_REPO_BRANCH'] ?? 'main';
+        $dockerNetwork = $_ENV['DOCKER_NETWORK'] ?? 'dsc-net';
+        $dscImage = $_ENV['DSC_INSTANCE_IMAGE'] ?? 'dsc-instance:base';
+        $migrationHostDir = $_ENV['MIGRATION_HOST_DIR'] ?? '/var/www/dsc_new/migration';
+
+        // Store generated DB credentials in the org's instance .env via a sidecar.
+        // The compose template uses env vars for repo/Discord (shared) and inline
+        // placeholders for per-org values.
+        // NOTE: {DSC_REPO_URL} and {DSC_REPO_BRANCH} are NOT in the replacements —
+        // the compose template uses ${DSC_REPO_URL} (docker-compose interpolation
+        // from the .env file). strtr would corrupt the ${...} syntax.
+        $replacements = [
+            '{SLUG}'                  => $slug,
+            '{DB_NAME}'               => $dbName,
+            '{DB_USER}'               => $dbUser,
+            '{DB_PASSWORD}'           => $dbPassword,
+            '{ORG_DISCORD_GUILD_ID}'  => $guildId,
+            '{BOT_SECRET}'            => $botSecret,
+            '{DISCORD_REDIRECT_URI}'  => $redirectUri,
+            '{SSH_KEY_PATH}'          => $sshKeyPath,
+            '{DOCKER_NETWORK}'        => $dockerNetwork,
+            '{DSC_INSTANCE_IMAGE}'    => $dscImage,
+            '{MIGRATION_HOST_DIR}'    => $migrationHostDir,
+        ];
+
+        $compiled = strtr($template, $replacements);
+
+        // Persist generated DB creds so generateContainerEnv can reuse them.
+        $this->cacheDbCredentials($slug, $dbUser, $dbPassword, $dbName);
+
+        return $compiled;
+    }
+
+    /**
+     * Generate the container .env file content.
+     *
+     * @param array $org Org row
+     * @return string .env content
+     */
+    public function generateContainerEnv(array $org): string
+    {
+        $slug = $org['slug'];
+        // PostgreSQL identifiers cannot contain hyphens — replace with underscores
+        $dbSlug = str_replace('-', '_', $slug);
+        $baseDomain = $_ENV['BASE_DOMAIN'] ?? 'dsc.mywire.org';
+        $redirectUri = 'https://' . $slug . '.' . $baseDomain . '/callback';
+
+        // Retrieve or generate DB credentials
+        $creds = $this->getCachedDbCredentials($slug);
+        $dbName = 'dsc_org_' . $dbSlug;
+        $dbUser = $creds['user'] ?? ('dsc_' . $dbSlug);
+        $dbPassword = $creds['password'] ?? bin2hex(random_bytes(16));
+
+        $guildId = (string)($org['discord_guild_id'] ?? '');
+        $botSecret = $org['bot_secret'] ?? '';
+
+        $discordClientId = $_ENV['DISCORD_CLIENT_ID'] ?? '';
+        $discordClientSecret = $_ENV['DISCORD_CLIENT_SECRET'] ?? '';
+        $registryApiKey = $_ENV['REGISTRY_API_KEY'] ?? '';
+        $registryUrl = 'https://' . $baseDomain . '/api/registry';
+
+        // Repo URL + branch (needed by docker-compose ${VAR} interpolation)
+        $dscRepoUrl = $_ENV['DSC_REPO_URL'] ?? '';
+        $dscRepoBranch = $_ENV['DSC_REPO_BRANCH'] ?? 'main';
+
+        $lines = [
+            '# Generated by ProvisioningService for org: ' . $slug,
+            '# Do not edit manually — regenerated on each provision/reprovision.',
+            '',
+            '# --- Database (local to container) ---',
+            'DB_HOST=127.0.0.1',
+            'DB_PORT=5432',
+            'DB_NAME=' . $dbName,
+            'DB_USER=' . $dbUser,
+            'DB_PASSWORD=' . $dbPassword,
+            '',
+            '# --- Repo GitHub (per docker-compose interpolation) ---',
+            'DSC_REPO_URL=' . $dscRepoUrl,
+            'DSC_REPO_BRANCH=' . $dscRepoBranch,
+            'MIGRATION_DIR=/var/www/migration',
+            '',
+            '# --- Discord OAuth (shared app) ---',
+            'DISCORD_CLIENT_ID=' . $discordClientId,
+            'DISCORD_CLIENT_SECRET=' . $discordClientSecret,
+            'DISCORD_REDIRECT_URI=' . $redirectUri,
+            '',
+            '# --- Org identity ---',
+            'BOT_SECRET=' . $botSecret,
+            'DISCORD_GUILD_ID=' . $guildId,
+            '',
+            '# --- Bot HTTP API (multi-guild bot on dsc-net) ---',
+            'DISCORD_BOT_HOST=' . ($_ENV['BOT_CONTAINER_HOST'] ?? 'bot'),
+            'DISCORD_BOT_PORT=' . ($_ENV['BOT_CONTAINER_PORT'] ?? '8081'),
+            '',
+            '# --- Registry (portal API) ---',
+            'REGISTRY_URL=' . $registryUrl,
+            'REGISTRY_API_KEY=' . $registryApiKey,
+            '',
+            '# --- Portal ---',
+            'PORTAL_PORT=80',
+            '',
+            '# --- App ---',
+            'APP_ENV=production',
+            'APP_LANG=en',
+            '',
+        ];
+
+        return implode("\n", $lines);
+    }
+
+    /**
+     * Generate Apache vhost config from the template.
+     *
+     * @param array  $org       Org row
+     * @param string $containerIp Container IP on dsc-net
+     * @return string Compiled vhost config
+     */
+    public function generateVhost(array $org, string $containerIp): string
+    {
+        $templatePath = $this->getProjectRoot() . '/config/templates/vhost_org.conf.tpl';
+        $template = file_get_contents($templatePath);
+        if ($template === false) {
+            throw new \RuntimeException('vhost_org.conf.tpl not found at ' . $templatePath);
+        }
+
+        $slug = $org['slug'];
+        $certPath = $_ENV['CERT_PATH'] ?? '/etc/letsencrypt/live/mlr.mywire.org-0001/fullchain.pem';
+        $keyPath = $_ENV['KEY_PATH'] ?? '/etc/letsencrypt/live/mlr.mywire.org-0001/privkey.pem';
+        $acmeDir = $_ENV['ACME_CHALLENGE_DIR'] ?? '/var/www/letsencrypt/.well-known/acme-challenge';
+
+        $replacements = [
+            '{SLUG}'          => $slug,
+            '{VHOST_DOMAIN}'  => $org['vhost_domain'] ?? ($slug . '.' . ($_ENV['BASE_DOMAIN'] ?? 'dsc.mywire.org')),
+            '{CONTAINER_IP}'  => $containerIp,
+            '{CERT_PATH}'     => $certPath,
+            '{KEY_PATH}'      => $keyPath,
+            '{ACME_CHALLENGE_DIR}' => $acmeDir,
+        ];
+
+        return strtr($template, $replacements);
+    }
+
+    // =========================================================================
+    // Docker operations
+    // =========================================================================
+
+    /**
+     * Run docker compose up -d for the org's instance.
+     *
+     * @param string $slug         Org slug
+     * @param bool   $forceRecreate Use --force-recreate (for reprovision)
+     * @return array{success: bool, output: string}
+     */
+    public function dockerComposeUp(string $slug, bool $forceRecreate = false): array
+    {
+        $dir = $this->getInstancesDir() . '/' . $slug;
+        if (!is_dir($dir)) {
+            return ['success' => false, 'output' => 'Instance directory not found: ' . $dir];
+        }
+
+        $flag = $forceRecreate ? ' --force-recreate' : '';
+        $cmd = sprintf('cd %s && sudo docker compose up -d%s 2>&1', escapeshellarg($dir), $flag);
+        $result = $this->executeCommand($cmd);
+
+        return [
+            'success' => $result['success'],
+            'output'  => $result['output'],
+        ];
+    }
+
+    /**
+     * Run docker compose down -v for the org's instance.
+     *
+     * @param string $slug Org slug
+     * @return array{success: bool, output: string}
+     */
+    public function dockerComposeDown(string $slug): array
+    {
+        $dir = $this->getInstancesDir() . '/' . $slug;
+        if (!is_dir($dir)) {
+            return ['success' => true, 'output' => 'No instance directory (nothing to down)'];
+        }
+
+        $cmd = sprintf('cd %s && sudo docker compose down -v 2>&1', escapeshellarg($dir));
+        $result = $this->executeCommand($cmd);
+
+        return [
+            'success' => $result['success'],
+            'output'  => $result['output'],
+        ];
+    }
+
+    /**
+     * Poll docker inspect for container health status.
+     *
+     * @param string $slug    Org slug
+     * @param int    $timeout Max seconds to wait
+     * @return bool True if healthy within timeout
+     */
+    public function waitForContainerHealthy(string $slug, int $timeout = 120): bool
+    {
+        $containerName = 'dsc-' . $slug;
+        $deadline = time() + $timeout;
+        $interval = 2;
+
+        while (time() < $deadline) {
+            $cmd = sprintf(
+                "sudo docker inspect --format='{{.State.Health.Status}}' %s 2>&1",
+                escapeshellarg($containerName)
+            );
+            $result = $this->executeCommand($cmd);
+
+            if ($result['success'] && trim($result['output']) === 'healthy') {
+                return true;
+            }
+
+            // If no health check configured, fall back to "running" state
+            if ($result['success'] && trim($result['output']) === '') {
+                $runningCmd = sprintf(
+                    "sudo docker inspect --format='{{.State.Running}}' %s 2>&1",
+                    escapeshellarg($containerName)
+                );
+                $runningResult = $this->executeCommand($runningCmd);
+                if ($runningResult['success'] && trim($runningResult['output']) === 'true') {
+                    return true;
+                }
+            }
+
+            sleep($interval);
+        }
+
+        return false;
+    }
+
+    /**
+     * Get the container IP on the dsc-net network.
+     *
+     * @param string $slug Org slug
+     * @return string|null IP address or null if not found
+     */
+    public function getContainerIp(string $slug): ?string
+    {
+        $containerName = 'dsc-' . $slug;
+
+        // Try docker inspect first (most reliable)
+        $cmd = sprintf(
+            "sudo docker inspect --format='{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' %s 2>&1",
+            escapeshellarg($containerName)
+        );
+        $result = $this->executeCommand($cmd);
+
+        if ($result['success']) {
+            $ip = trim($result['output']);
+            if ($ip !== '' && filter_var($ip, FILTER_VALIDATE_IP)) {
+                return $ip;
+            }
+        }
+
+        // Fallback: docker network inspect dsc-net
+        $network = $_ENV['DOCKER_NETWORK'] ?? 'dsc-net';
+        $netCmd = sprintf(
+            "sudo docker network inspect %s --format='{{range .Containers}}{{.Name}} {{.IPv4Address}}{{end}}' 2>&1",
+            escapeshellarg($network)
+        );
+        $netResult = $this->executeCommand($netCmd);
+
+        if ($netResult['success']) {
+            // Output: "container1 172.18.0.2/16 container2 172.18.0.3/16"
+            $pairs = explode(' ', trim($netResult['output']));
+            for ($i = 0; $i < count($pairs) - 1; $i += 2) {
+                if ($pairs[$i] === $containerName) {
+                    $ipWithMask = $pairs[$i + 1] ?? '';
+                    $ip = explode('/', $ipWithMask)[0];
+                    if (filter_var($ip, FILTER_VALIDATE_IP)) {
+                        return $ip;
+                    }
+                }
+            }
+        }
+
+        return null;
+    }
+
+    // =========================================================================
+    // TLS certificate
+    // =========================================================================
+
+    /**
+     * Get the list of domains currently in the SAN certificate.
+     *
+     * @return array<int, string>
+     */
+    public function getExistingCertDomains(): array
+    {
+        $certName = $_ENV['CERTBOT_CERT_NAME'] ?? '';
+        if ($certName === '') {
+            return [];
+        }
+
+        $cmd = sprintf('sudo certbot certificates --cert-name %s 2>&1', escapeshellarg($certName));
+        $result = $this->executeCommand($cmd);
+
+        if (!$result['success']) {
+            return [];
+        }
+
+        $domains = [];
+        // Parse output for "Domains: domain1 domain2 ..."
+        if (preg_match_all('/^\s*Domains:\s*(.+)$/m', $result['output'], $matches)) {
+            foreach ($matches[1] as $line) {
+                foreach (preg_split('/\s+/', trim($line)) as $d) {
+                    $d = trim($d);
+                    if ($d !== '') {
+                        $domains[] = $d;
+                    }
+                }
+            }
+        }
+
+        return array_values(array_unique($domains));
+    }
+
+    /**
+     * Expand the TLS certificate to include the org's domain.
+     *
+     * @param string $slug Org slug
+     * @return array{success: bool, output: string}
+     */
+    public function expandCertificate(string $slug): array
+    {
+        $certName = $_ENV['CERTBOT_CERT_NAME'] ?? '';
+        if ($certName === '') {
+            return ['success' => false, 'output' => 'CERTBOT_CERT_NAME not configured'];
+        }
+
+        $baseDomain = $_ENV['BASE_DOMAIN'] ?? 'dsc.mywire.org';
+        $newDomain = $slug . '.' . $baseDomain;
+
+        $existing = $this->getExistingCertDomains();
+        $allDomains = array_unique(array_merge($existing, [$newDomain]));
+
+        if (count($allDomains) === count($existing)) {
+            // Domain already in cert — nothing to do
+            return ['success' => true, 'output' => 'Domain already in certificate'];
+        }
+
+        $domainArgs = implode(' ', array_map('escapeshellarg', $allDomains));
+        $cmd = sprintf(
+            'sudo certbot --expand --apache --cert-name %s %s --non-interactive --agree-tos 2>&1',
+            escapeshellarg($certName),
+            '-d ' . implode(' -d ', array_map('escapeshellarg', $allDomains))
+        );
+        $result = $this->executeCommand($cmd);
+
+        // Certbot may fail to install the certificate into a vhost that doesn't
+        // exist yet (the vhost is created in the next step). The certificate itself
+        // was saved successfully — that's what matters. Treat "Could not install
+        // certificate" / "vhost ambiguity" as non-fatal.
+        $output = $result['output'];
+        $certObtained = $result['success']
+            || str_contains($output, 'Successfully received certificate')
+            || str_contains($output, 'Certificate is saved at');
+        $installFailed = str_contains($output, 'Could not install certificate')
+            || str_contains($output, 'vhost ambiguity');
+
+        return [
+            'success' => $certObtained,
+            'output'  => $certObtained
+                ? ($installFailed
+                    ? 'Certificate obtained for ' . $newDomain . ' (vhost install deferred — will be created next)'
+                    : 'Certificate expanded with ' . $newDomain)
+                : $output,
+        ];
+    }
+
+    // =========================================================================
+    // Apache vhost
+    // =========================================================================
+
+    /**
+     * Write the vhost config to /etc/apache2/sites-available/{slug}.conf.
+     *
+     * @param string $slug   Org slug
+     * @param string $config Vhost config content
+     * @return bool True on success
+     */
+    public function writeVhost(string $slug, string $config): bool
+    {
+        $path = '/etc/apache2/sites-available/' . $slug . '.conf';
+
+        // Write via sudo tee (web user can't write to /etc/apache2 directly)
+        $cmd = sprintf("sudo tee %s > /dev/null 2>&1", escapeshellarg($path));
+        $result = $this->executeCommandWithInput($cmd, $config);
+
+        return $result['success'];
+    }
+
+    /**
+     * Enable a vhost: a2ensite + systemctl reload apache2.
+     *
+     * @param string $slug Org slug
+     * @return array{success: bool, output: string}
+     */
+    public function enableVhost(string $slug): array
+    {
+        $cmd = sprintf('sudo a2ensite %s && sudo systemctl reload apache2 2>&1', escapeshellarg($slug));
+        $result = $this->executeCommand($cmd);
+
+        return [
+            'success' => $result['success'],
+            'output'  => $result['output'],
+        ];
+    }
+
+    /**
+     * Disable a vhost: a2dissite + systemctl reload apache2.
+     *
+     * @param string $slug Org slug
+     * @return array{success: bool, output: string}
+     */
+    public function disableVhost(string $slug): array
+    {
+        $cmd = sprintf('sudo a2dissite %s && sudo systemctl reload apache2 2>&1', escapeshellarg($slug));
+        $result = $this->executeCommand($cmd);
+
+        return [
+            'success' => $result['success'],
+            'output'  => $result['output'],
+        ];
+    }
+
+    // =========================================================================
+    // Command execution helpers
+    // =========================================================================
+
+    /**
+     * Execute a shell command via proc_open, capturing stdout+stderr+exit code.
+     *
+     * @param string $cmd Shell command (already escaped)
+     * @return array{success: bool, output: string, exit_code: int}
+     */
+    public function executeCommand(string $cmd): array
+    {
+        $descriptors = [
+            0 => ['pipe', 'r'],  // stdin
+            1 => ['pipe', 'w'],  // stdout
+            2 => ['pipe', 'w'],  // stderr
+        ];
+
+        $proc = @proc_open($cmd, $descriptors, $pipes);
+        if (!is_resource($proc)) {
+            return ['success' => false, 'output' => 'Failed to execute command', 'exit_code' => -1];
+        }
+
+        fclose($pipes[0]);
+        $stdout = stream_get_contents($pipes[1]);
+        $stderr = stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+
+        $exitCode = (int)proc_close($proc);
+        $output = $stdout . $stderr;
+
+        // Log for debugging (truncated to avoid huge logs)
+        error_log('[Provisioning] cmd: ' . $cmd . ' exit=' . $exitCode . ' out=' . substr($output, 0, 500));
+
+        return [
+            'success'   => $exitCode === 0,
+            'output'    => trim($output),
+            'exit_code' => $exitCode,
+        ];
+    }
+
+    /**
+     * Execute a shell command with stdin input.
+     *
+     * @param string $cmd    Shell command
+     * @param string $stdin  Input to write to stdin
+     * @return array{success: bool, output: string, exit_code: int}
+     */
+    private function executeCommandWithInput(string $cmd, string $stdin): array
+    {
+        $descriptors = [
+            0 => ['pipe', 'r'],
+            1 => ['pipe', 'w'],
+            2 => ['pipe', 'w'],
+        ];
+
+        $proc = @proc_open($cmd, $descriptors, $pipes);
+        if (!is_resource($proc)) {
+            return ['success' => false, 'output' => 'Failed to execute command', 'exit_code' => -1];
+        }
+
+        fwrite($pipes[0], $stdin);
+        fclose($pipes[0]);
+        $stdout = stream_get_contents($pipes[1]);
+        $stderr = stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+
+        $exitCode = (int)proc_close($proc);
+
+        return [
+            'success'   => $exitCode === 0,
+            'output'    => trim($stdout . $stderr),
+            'exit_code' => $exitCode,
+        ];
+    }
+
+    // =========================================================================
+    // File helpers
+    // =========================================================================
+
+    /**
+     * Write a file in the org's instance directory.
+     *
+     * @param string $slug    Org slug
+     * @param string $filename Filename
+     * @param string $content  File content
+     * @return string Absolute path written
+     */
+    private function writeInstanceFile(string $slug, string $filename, string $content): string
+    {
+        $dir = $this->getInstancesDir() . '/' . $slug;
+        if (!is_dir($dir)) {
+            mkdir($dir, 0755, true);
+        }
+
+        $path = $dir . '/' . $filename;
+        file_put_contents($path, $content);
+
+        return $path;
+    }
+
+    // =========================================================================
+    // DB credential caching (in-memory per request)
+    // =========================================================================
+
+    /** @var array<string, array{user: string, password: string, db: string}> */
+    private array $dbCredCache = [];
+
+    private function cacheDbCredentials(string $slug, string $user, string $password, string $db): void
+    {
+        $this->dbCredCache[$slug] = ['user' => $user, 'password' => $password, 'db' => $db];
+    }
+
+    /**
+     * @return array{user: ?string, password: ?string, db: ?string}
+     */
+    private function getCachedDbCredentials(string $slug): array
+    {
+        return $this->dbCredCache[$slug] ?? ['user' => null, 'password' => null, 'db' => null];
+    }
+
+    // =========================================================================
+    // Path helpers
+    // =========================================================================
+
+    private function getInstancesDir(): string
+    {
+        return $_ENV['INSTANCES_DIR'] ?? ($this->getProjectRoot() . '/instances');
+    }
+
+    private function getDockerDir(): string
+    {
+        return $this->getProjectRoot() . '/docker';
+    }
+
+    private function getProjectRoot(): string
+    {
+        return dirname(__DIR__, 2);
+    }
+
+    // =========================================================================
+    // Service resolution
+    // =========================================================================
+
+    private function orgService(): OrgService
+    {
+        return $this->orgService ??= new OrgService($this->db());
+    }
+
+    private function db(): Database
+    {
+        return $this->db ??= Database::getInstance();
+    }
+}

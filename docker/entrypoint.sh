@@ -1,0 +1,285 @@
+#!/bin/bash
+# =============================================================================
+# entrypoint.sh — Script di avvio del container DSC (una istanza per org)
+# =============================================================================
+# Responsabilità (in ordine):
+#   1. Clona/aggiorna il codice html/ dal repo GitHub (git clone o git pull)
+#   2. Esegue composer install
+#   3. Configura PostgreSQL (utente + DB per questa org)
+#   4. Esegue le migration setup_*.sql (se il DB è nuovo)
+#   5. Configura Apache (DocumentRoot → /var/www/html/public)
+#   6. Avvia supervisord (PG + Apache + cron)
+# =============================================================================
+set -uo pipefail
+
+# ---------------------------------------------------------------------------
+# Variabili d'ambiente (iniettate dal docker-compose generato dal portal)
+# ---------------------------------------------------------------------------
+DSC_REPO_URL="${DSC_REPO_URL:?DSC_REPO_URL non impostato}"
+DSC_REPO_BRANCH="${DSC_REPO_BRANCH:-main}"
+DB_NAME="${DB_NAME:?DB_NAME non impostato}"
+DB_USER="${DB_USER:?DB_USER non impostato}"
+DB_PASSWORD="${DB_PASSWORD:?DB_PASSWORD non impostato}"
+ORG_SLUG="${ORG_SLUG:-default}"
+# DISCORD_CLIENT_ID, DISCORD_CLIENT_SECRET, BOT_SECRET, ORG_DISCORD_GUILD_ID, ecc.
+# vengono scritti dall'entrypoint nel file .env di html/
+
+HTML_DIR="/var/www/html"
+MIGRATION_DIR="${MIGRATION_DIR:-${HTML_DIR}/migration}"
+ENV_FILE="${HTML_DIR}/.env"
+
+log() {
+    echo "[entrypoint] $*"
+}
+
+# ---------------------------------------------------------------------------
+# 1. Clona/aggiorna il codice dal repo GitHub
+# ---------------------------------------------------------------------------
+clone_or_pull_repo() {
+    # Se la dir è già popolata (es. volume mount con codice esistente), salta git clone
+    if [ -f "${HTML_DIR}/public/index.php" ]; then
+        log "Codice già presente in ${HTML_DIR} (mount o clone precedente) — salto git clone/pull"
+        chown -R dsc:www-data "${HTML_DIR}" 2>/dev/null || true
+        return 0
+    fi
+
+    # Configura SSH per GitHub se la chiave è montata (repo privati)
+    # Usa alias Host (github-portal) come nel vecchio progetto, per supportare
+    # chiavi diverse per repo diversi sullo stesso host github.com
+    SSH_KEY="/etc/ssh/github_key"
+    if [ -f "${SSH_KEY}" ]; then
+        log "Configurazione autenticazione GitHub via SSH..."
+        mkdir -p /root/.ssh /home/dsc/.ssh
+        cp "${SSH_KEY}" /root/.ssh/github_key
+        cp "${SSH_KEY}" /home/dsc/.ssh/github_key
+        chmod 600 /root/.ssh/github_key /home/dsc/.ssh/github_key
+        chown dsc:dsc /home/dsc/.ssh/github_key
+        # known_hosts per github.com
+        ssh-keyscan -t ed25519 github.com > /root/.ssh/known_hosts 2>/dev/null
+        cp /root/.ssh/known_hosts /home/dsc/.ssh/known_hosts
+        chown dsc:dsc /home/dsc/.ssh/known_hosts
+        # SSH config: alias github-portal → github.com porta 22 (come nel vecchio progetto)
+        # UserKnownHostsFile /dev/null: evita blocchi su fingerprint/conferma interattiva
+        cat > /root/.ssh/config <<'SSHEOF'
+Host github-portal
+    HostName github.com
+    User git
+    IdentityFile ~/.ssh/github_key
+    StrictHostKeyChecking no
+    UserKnownHostsFile /dev/null
+    LogLevel ERROR
+    AddressFamily inet
+    IPQoS throughput
+    ServerAliveInterval 30
+    ServerAliveCountMax 5
+SSHEOF
+        cp /root/.ssh/config /home/dsc/.ssh/config
+        chown dsc:dsc /home/dsc/.ssh/config
+        chmod 600 /root/.ssh/config /home/dsc/.ssh/config
+        # Riscrive l'URL HTTPS → SSH con alias Host
+        # https://github.com/user/repo.git → git@github-portal:user/repo.git
+        DSC_REPO_URL_SSH=$(echo "${DSC_REPO_URL}" | sed 's|https://github.com/|git@github-portal:|')
+        DSC_REPO_URL="${DSC_REPO_URL_SSH}"
+        log "Repo URL convertito a SSH (alias github-portal): ${DSC_REPO_URL}"
+    fi
+
+    if [ ! -d "${HTML_DIR}/.git" ]; then
+        log "Primo avvio: git clone del repo ${DSC_REPO_URL} (branch ${DSC_REPO_BRANCH})..."
+        # Clona in directory temporanea poi sposta (evita conflitti con WORKDIR)
+        cd /tmp
+        # core.compression=0: evita "fetch-pack: unexpected disconnect while reading sideband packet"
+        git -c core.compression=0 clone --branch "${DSC_REPO_BRANCH}" --depth 1 "${DSC_REPO_URL}" repo_clone
+        # Copia il codice: se il repo ha html/ come sottodirectory, copia html/;
+        # altrimenti copia tutto. In entrambi i casi copia anche migration/ se esiste.
+        if [ -f "repo_clone/html/public/index.php" ]; then
+            cp -a repo_clone/html/. "${HTML_DIR}/"
+            # Copia anche migration/ dal root del repo se esiste
+            if [ -d "repo_clone/migration" ]; then
+                cp -a repo_clone/migration "${HTML_DIR}/migration"
+            fi
+        else
+            cp -a repo_clone/. "${HTML_DIR}/"
+        fi
+        rm -rf repo_clone
+        cd "${HTML_DIR}"
+        log "Repo clonato in ${HTML_DIR}"
+    else
+        log "Aggiornamento codice: git pull..."
+        cd "${HTML_DIR}"
+        git config --global --add safe.directory "${HTML_DIR}" 2>/dev/null || true
+        git -c core.compression=0 fetch --all
+        git reset --hard "origin/${DSC_REPO_BRANCH}"
+        log "Codice aggiornato"
+    fi
+
+    # Fix permessi: dsc owns i file, www-data può leggerli
+    chown -R dsc:www-data "${HTML_DIR}"
+    chmod -R g+r "${HTML_DIR}"
+}
+
+# ---------------------------------------------------------------------------
+# 2. Composer install
+# ---------------------------------------------------------------------------
+run_composer() {
+    if [ -f "${HTML_DIR}/composer.json" ]; then
+        log "composer install..."
+        cd "${HTML_DIR}"
+        su -s /bin/bash dsc -c "composer install --no-dev --optimize-autoloader" || {
+            log "WARNING: composer install fallito, continuo comunque"
+        }
+        chown -R dsc:www-data "${HTML_DIR}/vendor" 2>/dev/null || true
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# 3. Genera il file .env di html/ con le variabili di questa org
+#    Le variabili arrivano come env vars del container (da docker-compose)
+# ---------------------------------------------------------------------------
+write_env_file() {
+    log "Scrittura ${ENV_FILE}..."
+    cat > "${ENV_FILE}" <<EOF
+# Generato automaticamente dal container DSC per org: ${ORG_SLUG}
+# Non modificare manualmente — viene rigenerato ad ogni avvio del container.
+
+DB_HOST=127.0.0.1
+DB_PORT=5432
+DB_NAME=${DB_NAME}
+DB_USER=${DB_USER}
+DB_PASSWORD=${DB_PASSWORD}
+
+DISCORD_CLIENT_ID=${DISCORD_CLIENT_ID:-}
+DISCORD_CLIENT_SECRET=${DISCORD_CLIENT_SECRET:-}
+DISCORD_REDIRECT_URI=${DISCORD_REDIRECT_URI:-}
+
+REGISTER_SECRET=${BOT_SECRET:-}
+
+DISCORD_BOT_HOST=${DISCORD_BOT_HOST:-bot}
+DISCORD_BOT_PORT=${DISCORD_BOT_PORT:-8081}
+PORTAL_PORT=80
+
+WEB_PUSH_MAIL=${WEB_PUSH_MAIL:-mailto:admin@dsc.com}
+VAPID_PUBLIC_KEY=${VAPID_PUBLIC_KEY:-}
+VAPID_PRIVATE_KEY=${VAPID_PRIVATE_KEY:-}
+
+ORG_DISCORD_GUILD_ID=${ORG_DISCORD_GUILD_ID:-}
+EOF
+    chown dsc:www-data "${ENV_FILE}"
+    chmod 640 "${ENV_FILE}"
+}
+
+# ---------------------------------------------------------------------------
+# 4. PostgreSQL: crea utente + DB per questa org, esegue migration
+# ---------------------------------------------------------------------------
+setup_database() {
+    log "Configurazione PostgreSQL..."
+    
+    # Se il volume PG è vuoto (primo avvio), inizializza il cluster
+    PG_DATA="/var/lib/postgresql/17/main"
+    if [ ! -f "${PG_DATA}/PG_VERSION" ]; then
+        log "Inizializzazione cluster PostgreSQL (volume vuoto)..."
+        mkdir -p "${PG_DATA}"
+        chown postgres:postgres "${PG_DATA}"
+        chmod 700 "${PG_DATA}"
+        su -s /bin/bash postgres -c "/usr/lib/postgresql/17/bin/initdb -D ${PG_DATA} --auth-local peer --auth-host scram-sha-256 --no-instructions"
+        # Genera postgresql.conf minimo
+        su -s /bin/bash postgres -c "cat >> ${PG_DATA}/postgresql.conf" <<'PGCONF'
+listen_addresses = 'localhost'
+unix_socket_directories = '/var/run/postgresql'
+PGCONF
+    fi
+
+    # Assicurati che la dir del socket esista
+    mkdir -p /var/run/postgresql
+    chown postgres:postgres /var/run/postgresql
+
+    # Avvia PG temporaneamente per creare utente/DB
+    log "Avvio PostgreSQL temporaneo..."
+    su -s /bin/bash postgres -c "/usr/lib/postgresql/17/bin/pg_ctl -D /var/lib/postgresql/17/main -l /tmp/pg-init.log -o '-c config_file=/etc/postgresql/17/main/postgresql.conf' start" 2>&1 || true
+    sleep 5
+
+    # Crea utente se non esiste
+    su -s /bin/bash postgres -c "psql -tAc \"SELECT 1 FROM pg_roles WHERE rolname='${DB_USER}'\"" | grep -q 1 || \
+        su -s /bin/bash postgres -c "psql -c \"CREATE USER ${DB_USER} WITH PASSWORD '${DB_PASSWORD}';\""
+
+    # Crea DB se non esiste
+    su -s /bin/bash postgres -c "psql -tAc \"SELECT 1 FROM pg_database WHERE datname='${DB_NAME}'\"" | grep -q 1 || \
+        su -s /bin/bash postgres -c "createdb -O ${DB_USER} ${DB_NAME}"
+
+    # Grant
+    su -s /bin/bash postgres -c "psql -c \"ALTER DATABASE ${DB_NAME} OWNER TO ${DB_USER};\""
+    su -s /bin/bash postgres -c "psql -d ${DB_NAME} -c \"GRANT ALL ON SCHEMA public TO ${DB_USER};\""
+
+    # Esegue migration setup_*.sql se il DB è vuoto (0 tabelle = nuovo)
+    TABLE_COUNT=$(su -s /bin/bash postgres -c "psql -d ${DB_NAME} -tAc \"SELECT count(*) FROM information_schema.tables WHERE table_schema='public'\"" 2>/dev/null | tr -d '[:space:]')
+    TABLE_COUNT="${TABLE_COUNT:-0}"
+    if [ "${TABLE_COUNT}" = "0" ] && [ -d "${MIGRATION_DIR}" ]; then
+        log "DB nuovo (0 tabelle) — esecuzione migration setup_*.sql..."
+        /usr/local/bin/init-db.sh
+    else
+        log "DB già inizializzato (${TABLE_COUNT} tabelle) — migration saltata"
+    fi
+
+    # Configura pg_hba per allow TCP locale con password
+    PG_HBA="/etc/postgresql/17/main/pg_hba.conf"
+    if ! grep -q "host.*${DB_NAME}.*${DB_USER}.*md5" "${PG_HBA}" 2>/dev/null; then
+        echo "host    ${DB_NAME}    ${DB_USER}    127.0.0.1/32    md5" >> "${PG_HBA}"
+        echo "host    ${DB_NAME}    ${DB_USER}    ::1/128         md5" >> "${PG_HBA}"
+    fi
+
+    # Ferma PG temporaneo (supervisord lo riavvierà)
+    su -s /bin/bash postgres -c "/usr/lib/postgresql/17/bin/pg_ctl -D /var/lib/postgresql/17/main stop" 2>/dev/null || true
+}
+
+# ---------------------------------------------------------------------------
+# 5. Configura Apache: DocumentRoot → /var/www/html/public
+# ---------------------------------------------------------------------------
+setup_apache() {
+    log "Configurazione Apache..."
+    
+    # Sostituisci il vhost default con DocumentRoot corretto
+    cat > /etc/apache2/sites-available/000-default.conf <<'EOF'
+<VirtualHost *:80>
+    DocumentRoot /var/www/html/public
+    <Directory /var/www/html>
+        AllowOverride All
+        Require all granted
+    </Directory>
+    <Directory /var/www/html/public>
+        AllowOverride All
+        Require all granted
+    </Directory>
+    
+    ErrorLog ${APACHE_LOG_DIR}/error.log
+    CustomLog ${APACHE_LOG_DIR}/access.log combined
+</VirtualHost>
+EOF
+
+    a2ensite 000-default.conf
+}
+
+# ---------------------------------------------------------------------------
+# 6. Aggiorna i path del cron per i job DSC
+# ---------------------------------------------------------------------------
+setup_cron() {
+    if [ -f /etc/cron.d/dsc-cron ]; then
+        # Sostituisci i placeholder con i path reali
+        sed -i "s|__HTML_DIR__|${HTML_DIR}|g" /etc/cron.d/dsc-cron
+        chmod 0644 /etc/cron.d/dsc-cron
+        crontab /etc/cron.d/dsc-cron
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# MAIN
+# ---------------------------------------------------------------------------
+log "Avvio container DSC per org: ${ORG_SLUG}"
+
+clone_or_pull_repo
+run_composer
+write_env_file
+setup_database
+setup_apache
+setup_cron
+
+log "Tutto pronto — avvio supervisord (PG + Apache + cron)"
+exec /usr/bin/supervisord -c /etc/supervisor/conf.d/dsc.conf

@@ -1,0 +1,11 @@
+# Portal — URL Rewriting
+# Route all requests through the single entry point (public/index.php)
+
+RewriteEngine On
+
+# Don't rewrite existing files/directories (static assets)
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteCond %{REQUEST_FILENAME} !-d
+
+# Send everything to index.php
+RewriteRule ^ index.php [QSA,L]

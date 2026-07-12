@@ -1,0 +1,73 @@
+# =============================================================================
+# docker-compose template per un'istanza DSC di org
+# =============================================================================
+# Questo file è un TEMPLATE. Il portal lo compila per ogni org sostituendo
+# i placeholder {SLUG}, {DB_NAME}, {DB_USER}, {DB_PASSWORD}, ecc. e lo scrive
+# in portal/instances/{slug}/docker-compose.yml
+#
+# Avvio (eseguito dal ProvisioningService del portal):
+#   cd portal/instances/{slug} && docker compose up -d
+# =============================================================================
+
+services:
+  # --- Istanza DSC (Apache + PHP + PG) ---
+  {SLUG}:
+    image: dsc-instance:base
+    container_name: dsc-{SLUG}
+    restart: unless-stopped
+    networks:
+      - dsc-net
+    environment:
+      # --- Repo GitHub (per git clone/pull del codice html/) ---
+      DSC_REPO_URL: ${DSC_REPO_URL}
+      DSC_REPO_BRANCH: ${DSC_REPO_BRANCH}
+      # --- Migration dir (se diversa da /var/www/html/migration) ---
+      MIGRATION_DIR: ${MIGRATION_DIR:-/var/www/migration}
+      # --- DB locale al container ---
+      DB_NAME: {DB_NAME}
+      DB_USER: {DB_USER}
+      DB_PASSWORD: {DB_PASSWORD}
+      # --- Identità org ---
+      ORG_SLUG: {SLUG}
+      ORG_DISCORD_GUILD_ID: {ORG_DISCORD_GUILD_ID}
+      BOT_SECRET: {BOT_SECRET}
+      # --- Discord OAuth (condivisi, stessa app del bot) ---
+      DISCORD_CLIENT_ID: ${DISCORD_CLIENT_ID}
+      DISCORD_CLIENT_SECRET: ${DISCORD_CLIENT_SECRET}
+      DISCORD_REDIRECT_URI: {DISCORD_REDIRECT_URI}
+      # --- Riferimento al bot (rete interna dsc-net) ---
+      DISCORD_BOT_HOST: bot
+      DISCORD_BOT_PORT: "8081"
+      # --- Web Push (opzionale, per istanza) ---
+      WEB_PUSH_MAIL: ${WEB_PUSH_MAIL:-}
+      VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
+      VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
+    volumes:
+      # Volume persistente: codice html/ clonato dal repo (sopravvive al down)
+      - dsc-{SLUG}-html:/var/www/html
+      # Volume persistente: dati PostgreSQL (sopravvive al down)
+      - dsc-{SLUG}-pg:/var/lib/postgresql/17/main
+      # Chiave SSH per repo privato (montata read-only dal portal)
+      - {SSH_KEY_PATH}:/etc/ssh/github_key:ro
+      # Migration SQL (montata read-only dal portal host)
+      - {MIGRATION_HOST_DIR}:/var/www/migration:ro
+    # Nessuna porta esposta sull'host — l'Apache host fa da reverse proxy
+    # via vhost (ProxyPass verso l'IP del container sulla rete dsc-net)
+
+    # Healthcheck: usa PHP (sempre presente nell'immagine) invece di curl
+    # per verificare che Apache risponda sulla porta 80
+    healthcheck:
+      test: ["CMD", "php", "-r", "@file_get_contents('http://127.0.0.1:80/') !== false || exit(1);"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+
+volumes:
+  dsc-{SLUG}-html:
+  dsc-{SLUG}-pg:
+
+networks:
+  dsc-net:
+    external: true
+    name: dsc-net

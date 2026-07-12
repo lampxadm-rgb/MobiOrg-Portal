@@ -1,0 +1,219 @@
+<?php
+
+declare(strict_types=1);
+
+/**
+ * Bot status dashboard — GET /bot
+ *
+ * Shows the production bot container status and management actions.
+ *
+ * @var string $pageTitle
+ * @var array  $status       Bot container status from BotService::getStatus()
+ * @var bool   $imageExists  Whether dsc-bot:latest image exists
+ */
+
+$running = $status['running'] ?? false;
+$healthy = $status['healthy'] ?? null;
+$ip = $status['ip'] ?? null;
+$uptime = $status['uptime'] ?? '';
+$image = $status['image'] ?? '';
+$error = $status['error'] ?? null;
+
+// Status badge
+if (!$running) {
+    $statusBadge = '<span class="badge text-bg-danger">' . htmlspecialchars(trans('bot.status_stopped')) . '</span>';
+} elseif ($healthy === false) {
+    $statusBadge = '<span class="badge text-bg-warning">' . htmlspecialchars(trans('bot.status_unhealthy')) . '</span>';
+} elseif ($healthy === true) {
+    $statusBadge = '<span class="badge text-bg-success">' . htmlspecialchars(trans('bot.status_healthy')) . '</span>';
+} else {
+    $statusBadge = '<span class="badge text-bg-info">' . htmlspecialchars(trans('bot.status_running')) . '</span>';
+}
+?>
+<div class="d-flex justify-content-between align-items-center mb-4">
+    <h1 class="mb-0">
+        <i class="bi bi-robot text-primary"></i>
+        <?= htmlspecialchars(trans('bot.title')) ?>
+    </h1>
+    <a href="/orgs" class="btn btn-outline-secondary">
+        <i class="bi bi-arrow-left"></i>
+        <?= htmlspecialchars(trans('org.all')) ?>
+    </a>
+</div>
+
+<div class="row g-4">
+    <!-- Status -->
+    <div class="col-lg-8">
+        <div class="card mb-4">
+            <div class="card-header">
+                <h5 class="mb-0">
+                    <i class="bi bi-activity"></i>
+                    <?= htmlspecialchars(trans('bot.status_title')) ?>
+                </h5>
+            </div>
+            <div class="card-body">
+                <?php if ($error !== null && !$running): ?>
+                    <div class="alert alert-danger">
+                        <i class="bi bi-exclamation-triangle"></i>
+                        <?= htmlspecialchars($error) ?>
+                    </div>
+                <?php endif; ?>
+
+                <?php if (!$imageExists && !$running): ?>
+                    <div class="alert alert-warning">
+                        <i class="bi bi-exclamation-triangle"></i>
+                        <?= htmlspecialchars(trans('bot.image_not_found')) ?>
+                    </div>
+                <?php endif; ?>
+
+                <table class="table table-borderless">
+                    <tbody>
+                        <tr>
+                            <th class="text-muted" style="width: 35%;"><?= htmlspecialchars(trans('bot.field_container')) ?></th>
+                            <td><code>dsc-bot</code></td>
+                        </tr>
+                        <tr>
+                            <th class="text-muted"><?= htmlspecialchars(trans('bot.field_status')) ?></th>
+                            <td><?= $statusBadge ?></td>
+                        </tr>
+                        <tr>
+                            <th class="text-muted"><?= htmlspecialchars(trans('bot.field_image')) ?></th>
+                            <td><code><?= htmlspecialchars($image ?: 'dsc-bot:latest') ?></code></td>
+                        </tr>
+                        <tr>
+                            <th class="text-muted"><?= htmlspecialchars(trans('bot.field_ip')) ?></th>
+                            <td>
+                                <?php if ($ip): ?>
+                                    <code><?= htmlspecialchars($ip) ?>:8081</code>
+                                <?php else: ?>
+                                    <span class="text-muted">—</span>
+                                <?php endif; ?>
+                            </td>
+                        </tr>
+                        <tr>
+                            <th class="text-muted"><?= htmlspecialchars(trans('bot.field_uptime')) ?></th>
+                            <td><?= htmlspecialchars($uptime ?: '—') ?></td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <!-- Logs (HTMX lazy load) -->
+        <div class="card mb-4">
+            <div class="card-header d-flex justify-content-between align-items-center">
+                <h5 class="mb-0">
+                    <i class="bi bi-terminal"></i>
+                    <?= htmlspecialchars(trans('bot.logs_title')) ?>
+                </h5>
+                <div class="btn-group btn-group-sm">
+                    <a href="/bot/logs?lines=50" class="btn btn-outline-secondary"
+                        hx-get="/bot/logs?lines=50" hx-target="#bot-logs" hx-swap="innerHTML">
+                        50
+                    </a>
+                    <a href="/bot/logs?lines=100" class="btn btn-outline-secondary active"
+                        hx-get="/bot/logs?lines=100" hx-target="#bot-logs" hx-swap="innerHTML">
+                        100
+                    </a>
+                    <a href="/bot/logs?lines=500" class="btn btn-outline-secondary"
+                        hx-get="/bot/logs?lines=500" hx-target="#bot-logs" hx-swap="innerHTML">
+                        500
+                    </a>
+                </div>
+            </div>
+            <div class="card-body p-0">
+                <div id="bot-logs">
+                    <div class="text-center py-4">
+                        <div class="spinner-grow spinner-grow-sm text-primary" role="status"></div>
+                        <p class="text-muted small mt-2"><?= htmlspecialchars(trans('common.loading')) ?></p>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Actions -->
+    <div class="col-lg-4">
+        <div class="card mb-4">
+            <div class="card-header">
+                <h5 class="mb-0">
+                    <i class="bi bi-gear"></i>
+                    <?= htmlspecialchars(trans('bot.actions_title')) ?>
+                </h5>
+            </div>
+            <div class="card-body d-grid gap-2">
+                <?php if (!$running): ?>
+                    <form method="POST" action="/bot/start">
+                        <?= csrf_field() ?>
+                        <button type="submit" class="btn btn-success w-100"
+                            onclick="this.disabled=true; this.form.submit();">
+                            <span class="spinner-grow spinner-grow-sm d-none"></span>
+                            <i class="bi bi-play-circle"></i>
+                            <?= htmlspecialchars(trans('bot.start')) ?>
+                        </button>
+                    </form>
+                <?php else: ?>
+                    <form method="POST" action="/bot/restart">
+                        <?= csrf_field() ?>
+                        <button type="submit" class="btn btn-outline-info w-100"
+                            onclick="this.disabled=true; this.form.submit();">
+                            <i class="bi bi-arrow-repeat"></i>
+                            <?= htmlspecialchars(trans('bot.restart')) ?>
+                        </button>
+                    </form>
+                    <form method="POST" action="/bot/stop"
+                        onsubmit="return confirm('<?= htmlspecialchars(trans('bot.confirm_stop')) ?>')">
+                        <?= csrf_field() ?>
+                        <button type="submit" class="btn btn-outline-danger w-100">
+                            <i class="bi bi-stop-circle"></i>
+                            <?= htmlspecialchars(trans('bot.stop')) ?>
+                        </button>
+                    </form>
+                <?php endif; ?>
+
+                <hr class="my-2">
+
+                <form method="POST" action="/bot/rebuild"
+                    onsubmit="return confirm('<?= htmlspecialchars(trans('bot.confirm_rebuild')) ?>')">
+                    <?= csrf_field() ?>
+                    <button type="submit" class="btn btn-outline-warning w-100"
+                        onclick="this.disabled=true; this.form.submit();">
+                        <span class="spinner-grow spinner-grow-sm d-none"></span>
+                        <i class="bi bi-hammer"></i>
+                        <?= htmlspecialchars(trans('bot.rebuild')) ?>
+                    </button>
+                </form>
+            </div>
+        </div>
+
+        <!-- Info card -->
+        <div class="card">
+            <div class="card-header">
+                <h5 class="mb-0">
+                    <i class="bi bi-info-circle"></i>
+                    <?= htmlspecialchars(trans('bot.info_title')) ?>
+                </h5>
+            </div>
+            <div class="card-body">
+                <p class="text-muted small mb-2">
+                    <?= htmlspecialchars(trans('bot.info_description')) ?>
+                </p>
+                <ul class="text-muted small mb-0">
+                    <li><?= htmlspecialchars(trans('bot.info_compose')) ?>: <code>portal/docker/bot-compose.yml</code></li>
+                    <li><?= htmlspecialchars(trans('bot.info_image')) ?>: <code>dsc-bot:latest</code></li>
+                    <li><?= htmlspecialchars(trans('bot.info_network')) ?>: <code>dsc-net</code></li>
+                </ul>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+// Auto-load logs on page load
+document.addEventListener('DOMContentLoaded', function() {
+    var logsDiv = document.getElementById('bot-logs');
+    if (logsDiv && typeof htmx !== 'undefined') {
+        htmx.ajax('GET', '/bot/logs?lines=100', {target: '#bot-logs', swap: 'innerHTML'});
+    }
+});
+</script>

@@ -1,0 +1,61 @@
+# =============================================================================
+# bot-compose.yml — Docker Compose per il Bot unico multi-guild
+# =============================================================================
+# Un solo container, sulla rete dsc-net, che serve tutte le org.
+# Il bot legge la tabella di routing dal portal (GET /api/registry/routing)
+# e gestisce ogni guild con il suo bot_secret e site_url.
+#
+# Avvio:
+#   cd /var/www/dsc_new/portal/docker
+#   docker compose -f bot-compose.yml up -d
+#
+# Le variabili ${VAR} sono risolte da /var/www/dsc_new/portal/docker/.env
+# o possono essere impostate inline nel comando docker compose.
+# =============================================================================
+
+services:
+  bot:
+    image: dsc-bot:latest
+    container_name: dsc-bot
+    restart: unless-stopped
+    networks:
+      - dsc-net
+    environment:
+      # --- Discord bot token (il token del bot unico) ---
+      DISCORD_TOKEN: ${DISCORD_BOT_TOKEN}
+      # --- Repo GitHub del bot ---
+      BOT_REPO_URL: ${BOT_REPO_URL}
+      BOT_REPO_BRANCH: ${BOT_REPO_BRANCH:-main}
+      DSC_REPO_URL: ${DSC_REPO_URL}
+      DSC_REPO_BRANCH: ${DSC_REPO_BRANCH:-main}
+      # --- Portal Registry API (routing table) ---
+      REGISTRY_URL: ${REGISTRY_URL:-https://dsc.mywire.org/api/registry}
+      REGISTRY_API_KEY: ${REGISTRY_API_KEY}
+      # --- Bot HTTP API (ascolta su questa porta) ---
+      BOT_HOST: "0.0.0.0"
+      BOT_PORT: "8081"
+      # --- Log ---
+      LOG_FILE: /var/log/dsc/dsc_bot.log
+      # --- Org tag default (viene aggiornato dinamicamente per guild) ---
+      ORG_TAG: "DSC"
+      # --- Altro ---
+      APP_ENV: ${APP_ENV:-production}
+    volumes:
+      - dsc-bot-code:/opt/bot
+      - dsc-bot-logs:/var/log/dsc
+      - ${SSH_KEY_BOT:-/dev/null}:/etc/ssh/github_bot_key:ro
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8081/status"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+volumes:
+  dsc-bot-code:
+  dsc-bot-logs:
+
+networks:
+  dsc-net:
+    external: true
+    name: dsc-net

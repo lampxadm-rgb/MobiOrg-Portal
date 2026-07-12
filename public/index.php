@@ -1,0 +1,387 @@
+<?php
+
+declare(strict_types=1);
+
+/**
+ * Portal — Single Entry Point / Front Controller / Router
+ *
+ * All requests are routed through this file via .htaccess.
+ * Pattern: route table (static + dynamic) with centralized auth + CSRF guards.
+ */
+
+// --- Autoload ---
+require_once __DIR__ . '/../vendor/autoload.php';
+
+// --- Helpers (must be loaded before load_env() call) ---
+require_once __DIR__ . '/../src/Core/helpers.php';
+
+// --- Environment ---
+load_env(__DIR__ . '/../.env');
+
+// Error reporting
+if (($_ENV['APP_ENV'] ?? 'production') === 'development') {
+    ini_set('display_errors', '1');
+    ini_set('display_startup_errors', '1');
+    error_reporting(E_ALL);
+} else {
+    ini_set('display_errors', '0');
+    error_reporting(E_ALL & ~E_DEPRECATED & ~E_STRICT);
+}
+
+// --- Session + Middleware ---
+App\Core\Middleware::startSession();
+
+// --- Language switching via ?lang= query param (Bug 2 fix) ---
+// Must run BEFORE Translator::init() so the chosen locale is active this request.
+if (isset($_GET['lang']) && in_array($_GET['lang'], ['en', 'it'], true)) {
+    $_SESSION['lang'] = $_GET['lang'];
+}
+
+// --- Translator ---
+App\Core\Translator::init();
+
+// --- Remember Me: restore session from persistent cookie if not authenticated ---
+// Two separate tokens: remember_admin (portal admin) and remember_discord (OAuth).
+// Only attempt if neither session namespace is set.
+if (!isset($_SESSION['portal_admin']) && !isset($_SESSION['discord_user'])) {
+    $rememberAuth = new \App\Service\AuthService();
+    if (!$rememberAuth->checkRememberMe()) {
+        $rememberDiscord = new \App\Service\DiscordOAuthService();
+        $rememberDiscord->checkRememberMe();
+    }
+}
+
+// --- DI Container ---
+$container = new App\Core\Container();
+
+// Register OrgService (singleton — shared across controllers)
+$container->singleton(\App\Service\OrgService::class, function ($c) {
+    return new \App\Service\OrgService();
+});
+
+// Register RegistryService (singleton — shared by the Registry API)
+$container->singleton(\App\Service\RegistryService::class, function ($c) {
+    return new \App\Service\RegistryService();
+});
+
+// Register ProvisioningService (singleton — shared, OrgService injected)
+$container->singleton(\App\Service\ProvisioningService::class, function ($c) {
+    return new \App\Service\ProvisioningService(
+        $c->get(\App\Service\OrgService::class)
+    );
+});
+
+// Register RegistryController (Api) with RegistryService injected
+$container->singleton(\App\Controller\Api\RegistryController::class, function ($c) {
+    return new \App\Controller\Api\RegistryController(
+        $c->get(\App\Service\RegistryService::class)
+    );
+});
+
+// Register BotService (singleton — manages the production bot container)
+$container->singleton(\App\Service\BotService::class, function ($c) {
+    return new \App\Service\BotService();
+});
+
+// --- Request Info ---
+$requestUri    = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH);
+$requestMethod = $_SERVER['REQUEST_METHOD'] ?? 'GET';
+$routeKey      = $requestMethod . ' ' . $requestUri;
+
+// --- Static asset exclusion (Bug 1 fix) ---
+// Don't trigger flash/redirect for missing static files (favicon.ico, robots.txt,
+// .css/.js/.png/.woff2, etc.). These sub-resource 404s used to set a flash in
+// session that persisted and surfaced on the next page the user navigated to.
+$assetExtensions = [
+    'css', 'js', 'mjs', 'map', 'png', 'jpg', 'jpeg', 'gif', 'ico', 'svg',
+    'webp', 'avif', 'woff', 'woff2', 'ttf', 'eot', 'otf', 'txt', 'webmanifest',
+    'xml', 'json',
+];
+$pathInfo = pathinfo($requestUri);
+if (isset($pathInfo['extension']) && in_array(strtolower($pathInfo['extension']), $assetExtensions, true)) {
+    // If the file exists in public/, serve it directly.
+    $realPath = realpath(__DIR__ . $requestUri);
+    $publicDir = realpath(__DIR__);
+    if ($realPath !== false && str_starts_with($realPath, $publicDir . '/') && is_file($realPath)) {
+        // Best-effort content type; let the web server handle the rest.
+        $ext = strtolower($pathInfo['extension']);
+        $mime = [
+            'css' => 'text/css', 'js' => 'application/javascript', 'mjs' => 'application/javascript',
+            'png' => 'image/png', 'jpg' => 'image/jpeg', 'jpeg' => 'image/jpeg',
+            'gif' => 'image/gif', 'ico' => 'image/x-icon', 'svg' => 'image/svg+xml',
+            'webp' => 'image/webp', 'avif' => 'image/avif',
+            'woff' => 'font/woff', 'woff2' => 'font/woff2', 'ttf' => 'font/ttf',
+            'eot' => 'application/vnd.ms-fontobject', 'otf' => 'font/otf',
+            'txt' => 'text/plain', 'webmanifest' => 'application/manifest+json',
+            'xml' => 'application/xml', 'json' => 'application/json', 'map' => 'application/json',
+        ][$ext] ?? 'application/octet-stream';
+        header('Content-Type: ' . $mime);
+        readfile($realPath);
+        exit;
+    }
+    // Missing asset: plain 404, no flash, no redirect.
+    http_response_code(404);
+    exit;
+}
+
+// --- CSRF Guard (global, for all POST except /api/registry/*) ---
+if ($requestMethod === 'POST' && !str_starts_with($requestUri, '/api/registry/')) {
+    App\Core\Middleware::requireCsrfValid();
+}
+
+// --- Route Table (static) ---
+$routes = [
+    // --- HOME ---
+    'GET /'        => [\App\Controller\HomeController::class, 'index'],
+
+    // --- AUTH (portal admin username/password — secret URL) ---
+    // Admin login routes are injected dynamically below from ADMIN_LOGIN_PATH.
+    'GET /logout'          => [\App\Controller\AuthController::class, 'logout'],
+    'POST /logout'         => [\App\Controller\AuthController::class, 'logout'],
+
+    // --- AUTH (Discord OAuth for org admins) ---
+    'GET /login'           => [\App\Controller\AuthController::class, 'discordLoginPage'],
+    'GET /login/discord'   => [\App\Controller\AuthController::class, 'discordLogin'],
+    'GET /callback'        => [\App\Controller\AuthController::class, 'discordCallback'],
+    'POST /logout/discord' => [\App\Controller\AuthController::class, 'discordLogout'],
+
+    // --- API: Registry (bot → portal) ---
+    'GET /api/registry/routing' => [\App\Controller\Api\RegistryController::class, 'routing'],
+
+    // --- ORG MANAGEMENT ---
+    'GET /orgs'         => [\App\Controller\OrgController::class, 'index'],
+    'GET /org/register'  => [\App\Controller\OrgController::class, 'register'],
+    'POST /org/register' => [\App\Controller\OrgController::class, 'store'],
+
+    // --- BOT MANAGEMENT (portal admin only) ---
+    'GET /bot'          => [\App\Controller\BotController::class, 'index'],
+    'GET /bot/logs'     => [\App\Controller\BotController::class, 'logs'],
+    'POST /bot/start'   => [\App\Controller\BotController::class, 'start'],
+    'POST /bot/stop'    => [\App\Controller\BotController::class, 'stop'],
+    'POST /bot/restart' => [\App\Controller\BotController::class, 'restart'],
+    'POST /bot/rebuild' => [\App\Controller\BotController::class, 'rebuild'],
+];
+
+// --- Route Table (dynamic, regex) ---
+$dynamicRoutes = [
+    // GET /api/registry/org/{guild_id}
+    '#^GET /api/registry/org/(\d+)$#' => [
+        \App\Controller\Api\RegistryController::class, 'getOrg',
+        fn($m) => [$m[1]],
+    ],
+    // POST /api/registry/org/{guild_id}/config
+    '#^POST /api/registry/org/(\d+)/config$#' => [
+        \App\Controller\Api\RegistryController::class, 'updateConfig',
+        fn($m) => [$m[1]],
+    ],
+    // GET /org/{id} — org detail
+    '#^GET /org/(\d+)$#' => [
+        \App\Controller\OrgController::class, 'show',
+        fn($m) => [(int)$m[1]],
+    ],
+    // POST /org/{id}/suspend
+    '#^POST /org/(\d+)/suspend$#' => [
+        \App\Controller\OrgController::class, 'suspend',
+        fn($m) => [(int)$m[1]],
+    ],
+    // POST /org/{id}/activate
+    '#^POST /org/(\d+)/activate$#' => [
+        \App\Controller\OrgController::class, 'activate',
+        fn($m) => [(int)$m[1]],
+    ],
+    // POST /org/{id}/regenerate-secret
+    '#^POST /org/(\d+)/regenerate-secret$#' => [
+        \App\Controller\OrgController::class, 'regenerateSecret',
+        fn($m) => [(int)$m[1]],
+    ],
+    // POST /org/{id}/reprovision
+    '#^POST /org/(\d+)/reprovision$#' => [
+        \App\Controller\OrgController::class, 'reprovision',
+        fn($m) => [(int)$m[1]],
+    ],
+    // POST /org/{id}/provision
+    '#^POST /org/(\d+)/provision$#' => [
+        \App\Controller\OrgController::class, 'provision',
+        fn($m) => [(int)$m[1]],
+    ],
+    // POST /org/{id}/deprovision
+    '#^POST /org/(\d+)/deprovision$#' => [
+        \App\Controller\OrgController::class, 'deprovision',
+        fn($m) => [(int)$m[1]],
+    ],
+    // POST /org/{id}/delete
+    '#^POST /org/(\d+)/delete$#' => [
+        \App\Controller\OrgController::class, 'delete',
+        fn($m) => [(int)$m[1]],
+    ],
+];
+
+// --- Dynamic admin login routes (secret URL) ---
+// The portal admin login is accessible ONLY via the path in ADMIN_LOGIN_PATH.
+// It is NOT linked from any public page. Default fallback is a non-obvious path.
+$adminLoginPath = $_ENV['ADMIN_LOGIN_PATH'] ?? '/portal-admin-7f3k9x2q';
+if ($adminLoginPath !== '' && !str_starts_with($adminLoginPath, '/')) {
+    $adminLoginPath = '/' . $adminLoginPath;
+}
+$adminLoginPath = rtrim($adminLoginPath, '/');
+if ($adminLoginPath !== '' && $adminLoginPath !== '/') {
+    $routes['GET '  . $adminLoginPath] = [\App\Controller\AuthController::class, 'login'];
+    $routes['POST ' . $adminLoginPath] = [\App\Controller\AuthController::class, 'authenticate'];
+}
+
+// --- Public routes (no auth required) ---
+$publicRoutes = [
+    'GET /',
+    'GET /login',
+    'GET /logout',
+    'POST /logout',
+    // Discord OAuth (public — state CSRF is handled internally)
+    'GET /login/discord',
+    'GET /callback',
+    'POST /logout/discord',
+];
+
+// Add the secret admin login paths to the public routes whitelist
+// (so the auth guard does not block the login page itself)
+if ($adminLoginPath !== '' && $adminLoginPath !== '/') {
+    $publicRoutes[] = 'GET '  . $adminLoginPath;
+    $publicRoutes[] = 'POST ' . $adminLoginPath;
+}
+
+// Regex patterns for public dynamic routes
+$publicRoutePatterns = [
+    '#^GET /api/registry/#',
+    '#^POST /api/registry/#',
+];
+
+/**
+ * Centralized authentication guard.
+ * Redirects unauthenticated users to /login (with return URL saved in session).
+ * HTMX-aware: emits HX-Redirect header.
+ */
+function requireAuthOrRedirect(string $routeKey): void
+{
+    global $publicRoutes, $publicRoutePatterns;
+
+    if (in_array($routeKey, $publicRoutes, true)) {
+        return;
+    }
+    foreach ($publicRoutePatterns as $pattern) {
+        if (preg_match($pattern, $routeKey)) {
+            return;
+        }
+    }
+
+    // Accept either portal admin session or Discord OAuth user session
+    if (isset($_SESSION['portal_admin']) || isset($_SESSION['discord_user'])) {
+        return;
+    }
+
+    $_SESSION['redirect_after_login'] = $_SERVER['REQUEST_URI'] ?? '/';
+    $_SESSION['flash'] = [
+        'type'    => 'info',
+        'message' => trans('auth.login_required'),
+    ];
+
+    if (isset($_SERVER['HTTP_HX_REQUEST'])) {
+        http_response_code(200);
+        header('HX-Redirect: /login');
+    } else {
+        header('Location: /login');
+    }
+    exit;
+}
+
+// --- Route Dispatcher ---
+try {
+    // 1. Static route table
+    if (isset($routes[$routeKey])) {
+        // API registry routes need key auth
+        if (str_starts_with($requestUri, '/api/registry/')) {
+            App\Core\Middleware::requireRegistryKey();
+        }
+
+        // Auth guard (skip for API registry — uses key auth)
+        if (!str_starts_with($requestUri, '/api/registry/')) {
+            requireAuthOrRedirect($routeKey);
+        }
+
+        [$controllerClass, $method] = $routes[$routeKey];
+
+        $controller = $container->has($controllerClass)
+            ? $container->get($controllerClass)
+            : new $controllerClass();
+        $controller->$method();
+        exit;
+    }
+
+    // 2. Dynamic route table (regex)
+    foreach ($dynamicRoutes as $pattern => $routeInfo) {
+        if (preg_match($pattern, $routeKey, $matches)) {
+            // API registry routes need key auth
+            if (str_starts_with($requestUri, '/api/registry/')) {
+                App\Core\Middleware::requireRegistryKey();
+            }
+
+            // Auth guard (skip for API registry — uses key auth)
+            if (!str_starts_with($requestUri, '/api/registry/')) {
+                requireAuthOrRedirect($routeKey);
+            }
+
+            [$controllerClass, $method, $paramMap] = $routeInfo;
+            $args = $paramMap($matches);
+
+            $controller = $container->has($controllerClass)
+                ? $container->get($controllerClass)
+                : new $controllerClass();
+            $controller->$method(...$args);
+            exit;
+        }
+    }
+
+    // 3. 404 Not Found
+    //
+    // Bug 1 fix: only set the "Page not found" flash for genuine page
+    // navigation (HTML/HTMX requests). Sub-resource requests (X-Requested-With:
+    // XMLHttpRequest, non-HTML Accept headers, partial content fetches) get a
+    // plain 404 without writing a flash into the session — otherwise the flash
+    // persists and surfaces on the next page the user visits.
+    $isHtmlRequest = true;
+    $accept = $_SERVER['HTTP_ACCEPT'] ?? '';
+    if (isset($_SERVER['HTTP_X_REQUESTED_WITH']) &&
+        strtolower($_SERVER['HTTP_X_REQUESTED_WITH']) === 'xmlhttprequest') {
+        $isHtmlRequest = false;
+    } elseif (stripos($accept, 'text/html') === false && $accept !== '' && stripos($accept, '*/*') === false) {
+        $isHtmlRequest = false;
+    }
+
+    if (isset($_SESSION['portal_admin']) || isset($_SESSION['discord_user'])) {
+        if ($isHtmlRequest) {
+            $_SESSION['flash'] = [
+                'type'    => 'warning',
+                'message' => trans('common.page_not_found'),
+            ];
+            if (isset($_SERVER['HTTP_HX_REQUEST'])) {
+                http_response_code(200);
+                header('HX-Redirect: /');
+            } else {
+                header('Location: /');
+            }
+            exit;
+        }
+        // Non-HTML sub-resource: plain 404, no flash, no redirect.
+        http_response_code(404);
+        exit;
+    }
+
+    // Guest hitting a 404: treat like a protected route (only for HTML requests)
+    if ($isHtmlRequest) {
+        requireAuthOrRedirect($routeKey);
+    }
+    http_response_code(404);
+    echo '404 Not Found';
+} catch (Exception $e) {
+    error_log('Router error: ' . $e->getMessage());
+    http_response_code(500);
+    echo 'Internal Server Error';
+}
