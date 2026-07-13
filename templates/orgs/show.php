@@ -81,6 +81,15 @@ if ($isPortalAdmin) {
                                 <td><?= htmlspecialchars((string)$org['discord_guild_id']) ?></td>
                             </tr>
                         <?php endif; ?>
+                        <?php if (!empty($org['timezone'])): ?>
+                            <tr>
+                                <th class="text-muted"><?= htmlspecialchars(trans('org.field.timezone')) ?></th>
+                                <td>
+                                    <i class="bi bi-clock"></i>
+                                    <?= htmlspecialchars($org['timezone']) ?>
+                                </td>
+                            </tr>
+                        <?php endif; ?>
                         <tr>
                             <th class="text-muted"><?= htmlspecialchars(trans('org.field.vhost')) ?></th>
                             <td>

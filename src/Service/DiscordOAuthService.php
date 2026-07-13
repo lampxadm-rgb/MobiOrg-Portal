@@ -82,20 +82,45 @@ class DiscordOAuthService
      * Creates a random state token, saves it in $_SESSION['oauth_state'],
      * and builds the full URL for the user to be redirected to.
      *
+     * @param bool        $sso   If true, SSO mode: scope = 'identify' only
+     *                          (container fetches roles via bot, not Discord API).
+     *                          The state is managed by the caller via
+     *                          $_SESSION['sso_oauth_states'] map.
+     * @param string|null $state If provided (SSO mode), use this state token
+     *                            instead of generating a new one. The caller
+     *                            manages the state→slug binding map.
      * @return string The Discord authorization URL
      */
-    public function getAuthorizationUrl(): string
+    public function getAuthorizationUrl(bool $sso = false, ?string $state = null): string
     {
-        $state = bin2hex(random_bytes(16));
-        $_SESSION['oauth_state'] = $state;
+        if ($sso) {
+            // SSO mode: caller manages the state map; use provided state or generate
+            $state ??= bin2hex(random_bytes(16));
+            if ($state !== null && !isset($_SESSION['sso_oauth_states'][$state])) {
+                // Fallback single-value storage for backward compat
+                $_SESSION['sso_oauth_state'] = $state;
+            }
 
-        $params = [
-            'client_id'     => $this->clientId,
-            'redirect_uri'  => $this->redirectUri,
-            'response_type' => 'code',
-            'scope'         => 'identify guilds',
-            'state'         => $state,
-        ];
+            $params = [
+                'client_id'     => $this->clientId,
+                'redirect_uri'  => $this->redirectUri,
+                'response_type' => 'code',
+                'scope'         => 'identify',
+                'state'         => $state,
+            ];
+        } else {
+            // Normal mode: generate state, store in single-value session key
+            $state = bin2hex(random_bytes(16));
+            $_SESSION['oauth_state'] = $state;
+
+            $params = [
+                'client_id'     => $this->clientId,
+                'redirect_uri'  => $this->redirectUri,
+                'response_type' => 'code',
+                'scope'         => 'identify guilds',
+                'state'         => $state,
+            ];
+        }
 
         return self::DISCORD_OAUTH_AUTHORIZE . '?' . http_build_query($params);
     }
@@ -105,13 +130,27 @@ class DiscordOAuthService
      *
      * @param string $code  The authorization code from Discord
      * @param string $state The state token from Discord
+     * @param bool   $sso   If true, validate against the SSO state map
+     *                      ($_SESSION['sso_oauth_states'][$state]) instead of
+     *                      the single-value $_SESSION['oauth_state'].
      * @return string|null The access token on success, null on failure
      */
-    public function handleCallback(string $code, string $state): ?string
+    public function handleCallback(string $code, string $state, bool $sso = false): ?string
     {
-        // Validate state (CSRF protection)
-        $sessionState = $_SESSION['oauth_state'] ?? '';
-        unset($_SESSION['oauth_state']);
+        if ($sso) {
+            // SSO mode: check the state→slug map first, fall back to single-value
+            $sessionState = $_SESSION['sso_oauth_states'][$state]['state'] ?? '';
+            if ($sessionState === '') {
+                // Single-value fallback
+                $sessionState = $_SESSION['sso_oauth_state'] ?? '';
+                unset($_SESSION['sso_oauth_state']);
+            }
+            // Note: the state map entry is consumed by the caller (discordCallback)
+        } else {
+            // Normal mode: single-value state
+            $sessionState = $_SESSION['oauth_state'] ?? '';
+            unset($_SESSION['oauth_state']);
+        }
 
         if ($state === '' || $sessionState === '' || !hash_equals($sessionState, $state)) {
             $this->lastError = 'state_mismatch';

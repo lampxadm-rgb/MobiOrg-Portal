@@ -68,6 +68,36 @@ declare(strict_types=1);
                         <input type="text" class="form-control" id="name" name="name" required>
                     </div>
 
+                    <div class="mb-4">
+                        <label for="timezone" class="form-label">
+                            <?= htmlspecialchars(trans('org.field.timezone')) ?>
+                        </label>
+                        <select class="form-select" id="timezone" name="timezone" required>
+                            <?php
+                                $timezones = DateTimeZone::listIdentifiers();
+                                $regions = [];
+                                foreach ($timezones as $tz) {
+                                    $parts = explode('/', $tz, 2);
+                                    $region = $parts[0];
+                                    if (!isset($regions[$region])) {
+                                        $regions[$region] = [];
+                                    }
+                                    $regions[$region][] = $tz;
+                                }
+                                foreach ($regions as $region => $tzs):
+                            ?>
+                                <optgroup label="<?= htmlspecialchars($region) ?>">
+                                    <?php foreach ($tzs as $tz): ?>
+                                        <option value="<?= htmlspecialchars($tz) ?>" <?= $tz === 'Europe/Rome' ? 'selected' : '' ?>>
+                                            <?= htmlspecialchars(str_replace('_', ' ', $tz)) ?>
+                                        </option>
+                                    <?php endforeach; ?>
+                                </optgroup>
+                            <?php endforeach; ?>
+                        </select>
+                        <div class="form-text"><?= htmlspecialchars(trans('org.timezone_help')) ?></div>
+                    </div>
+
                     <div class="d-grid">
                         <button type="submit" class="btn btn-primary btn-lg">
                             <i class="bi bi-check-circle me-1"></i>

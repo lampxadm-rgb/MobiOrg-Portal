@@ -197,26 +197,27 @@ class OrgService
 
             $sql = 'INSERT INTO orgs
                         (slug, name, discord_guild_id, discord_owner_id, bot_secret,
-                         status, provisioning_state, container_name, vhost_domain, db_name)
-                    VALUES
-                        (:slug, :name, :guild_id, :owner_id, :bot_secret,
-                         :status, :provisioning_state, :container_name, :vhost_domain, :db_name)';
+                     status, provisioning_state, container_name, vhost_domain, db_name, timezone)
+                VALUES
+                    (:slug, :name, :guild_id, :owner_id, :bot_secret,
+                     :status, :provisioning_state, :container_name, :vhost_domain, :db_name, :timezone)';
 
-            $stmt = $pdo->prepare($sql);
-            $stmt->execute([
-                ':slug'               => $slug,
-                ':name'               => $name,
-                ':guild_id'           => ($guildId !== null && $guildId !== '') ? (int)$guildId : null,
-                ':owner_id'           => ($ownerId !== null && $ownerId !== '') ? (int)$ownerId : null,
-                ':bot_secret'         => $botSecret,
-                ':status'             => 'pending',
-                ':provisioning_state' => 'queued',
-                ':container_name'     => $containerName,
-                ':vhost_domain'       => $vhostDomain,
-                ':db_name'             => $dbName,
-            ]);
+        $stmt = $pdo->prepare($sql);
+        $stmt->execute([
+            ':slug'               => $slug,
+            ':name'               => $name,
+            ':guild_id'           => ($guildId !== null && $guildId !== '') ? (int)$guildId : null,
+            ':owner_id'           => ($ownerId !== null && $ownerId !== '') ? (int)$ownerId : null,
+            ':bot_secret'         => $botSecret,
+            ':status'             => 'pending',
+            ':provisioning_state' => 'queued',
+            ':container_name'     => $containerName,
+            ':vhost_domain'       => $vhostDomain,
+            ':db_name'             => $dbName,
+            ':timezone'           => $data['timezone'] ?? 'Europe/Rome',
+        ]);
 
-            $orgId = (int)$pdo->lastInsertId('orgs_id_seq');
+        $orgId = (int)$pdo->lastInsertId('orgs_id_seq');
 
             // Add the owner as an org admin (if we have their Discord ID)
             if ($ownerId !== null && $ownerId !== '') {

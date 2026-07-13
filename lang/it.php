@@ -62,6 +62,8 @@ return [
     'org.field.slug' => 'Slug',
     'org.field.name' => 'Nome',
     'org.field.guild' => 'Server Discord',
+    'org.field.timezone' => 'Fuso Orario',
+    'org.timezone_help' => 'Il fuso orario per questa organizzazione. Usato per il sito container, il database e i token SSO.',
     'org.field.bot_secret' => 'Segreto Bot',
     'org.field.vhost' => 'Dominio Vhost',
     'org.field.container' => 'Container',
@@ -161,4 +163,13 @@ return [
     'bot.logs_title' => 'Log Container',
     'bot.logs_error' => 'Recupero log fallito.',
     'bot.logs_empty' => 'Nessun log disponibile.',
+
+    // SSO (Cross-Domain Login)
+    'sso.errors.missing_org' => 'Identificativo organizzazione mancante.',
+    'sso.errors.org_not_active' => 'Organizzazione non trovata o non attiva.',
+    'sso.errors.invalid_state' => 'Stato SSO non valido. Riprova.',
+    'sso.errors.missing_params' => 'Parametri obbligatori mancanti.',
+    'sso.errors.org_not_found' => 'Organizzazione non trovata.',
+    'sso.errors.invalid_secret' => 'Secret organizzazione non valido.',
+    'sso.errors.token_invalid' => 'Token SSO non valido, scaduto o già utilizzato.',
 ];

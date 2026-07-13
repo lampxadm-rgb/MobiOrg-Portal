@@ -7,6 +7,8 @@ namespace App\Controller;
 use App\Core\Controller;
 use App\Service\AuthService;
 use App\Service\DiscordOAuthService;
+use App\Service\OrgService;
+use App\Service\SsoService;
 
 /**
  * Auth Controller — handles both authentication systems.
@@ -24,6 +26,8 @@ class AuthController extends Controller
 {
     private AuthService $authService;
     private DiscordOAuthService $discordOAuth;
+    private SsoService $ssoService;
+    private OrgService $orgService;
 
     /** Default secret admin path if ADMIN_LOGIN_PATH env is unset. */
     private const string DEFAULT_ADMIN_LOGIN_PATH = '/portal-admin-7f3k9x2q';
@@ -32,6 +36,8 @@ class AuthController extends Controller
     {
         $this->authService = new AuthService();
         $this->discordOAuth = new DiscordOAuthService();
+        $this->ssoService = new SsoService();
+        $this->orgService = new OrgService();
     }
 
     /**
@@ -167,18 +173,29 @@ class AuthController extends Controller
 
     /**
      * GET /callback — Discord OAuth callback handler.
-     * Reads code + state from query params, exchanges for token, fetches user
-     * info + guilds, and saves session ONLY if the user owns or administers at
-     * least one Discord guild. Users with no manageable guild are rejected.
+     *
+     * Handles two modes:
+     * - Normal mode: full org-admin login (identify + guilds scopes, guild check, portal session)
+     * - SSO mode: lightweight identify-only login, creates one-time token for container SSO
+     *
+     * The mode is determined by whether the state exists in $_SESSION['sso_oauth_states']
+     * (SSO) or in $_SESSION['oauth_state'] (normal).
      */
     public function discordCallback(): void
     {
         $code  = $this->getQuery('code');
         $state = $this->getQuery('state');
 
-        $accessToken = $this->discordOAuth->handleCallback($code, $state);
+        // Check if this is an SSO callback (state in the SSO map)
+        $ssoEntry = $_SESSION['sso_oauth_states'][$state] ?? null;
+        $isSso = $ssoEntry !== null;
+
+        $accessToken = $this->discordOAuth->handleCallback($code, $state, $isSso);
 
         if ($accessToken === null) {
+            if ($isSso) {
+                unset($_SESSION['sso_oauth_states'][$state]);
+            }
             $isDev = ($_ENV['APP_ENV'] ?? 'production') === 'development';
             $errKey = $this->discordOAuth->getLastError();
             if ($isDev && $errKey !== null && $errKey !== '') {
@@ -189,6 +206,13 @@ class AuthController extends Controller
             $this->redirect('/login');
         }
 
+        // SSO mode: create one-time token, render POST form to container
+        if ($isSso) {
+            $this->handleSsoCallback($accessToken, $ssoEntry, $state);
+            return;
+        }
+
+        // Normal mode: full org-admin login
         $userInfo = $this->discordOAuth->fetchUserInfo($accessToken);
         $guilds   = $this->discordOAuth->fetchUserGuilds($accessToken);
 
@@ -204,6 +228,119 @@ class AuthController extends Controller
 
         $this->addFlash('success', trans('auth.discord_callback_success', ['name' => $name]));
         $this->redirect('/');
+    }
+
+    // =========================================================================
+    // SSO (Cross-Domain Login for Container Sites)
+    // =========================================================================
+
+    /**
+     * GET /sso/login — Initiate SSO login for a container site.
+     *
+     * Query params:
+     *   - org: the org slug (which container to log into)
+     *   - return_to: where to redirect after login (default '/')
+     *
+     * If the user is already authenticated on the portal (including via
+     * remember_discord cookie), skips OAuth and goes directly to token creation.
+     */
+    public function ssoLogin(): void
+    {
+        $orgSlug  = (string)$this->getQuery('org', '');
+        $returnTo = (string)$this->getQuery('return_to', '/');
+
+        // Validate return_to is a safe internal path
+        if ($returnTo === '' || $returnTo[0] !== '/' || str_starts_with($returnTo, '//')) {
+            $returnTo = '/';
+        }
+
+        if ($orgSlug === '') {
+            $this->addFlash('error', trans('sso.errors.missing_org'));
+            $this->redirect('/');
+        }
+
+        // Validate org exists and is active
+        $org = $this->orgService->getOrgBySlug($orgSlug);
+        if ($org === null || $org['status'] !== 'active') {
+            $this->addFlash('error', trans('sso.errors.org_not_active'));
+            $this->redirect('/');
+        }
+
+        // Optimization: if already authenticated (portal session or remember-me), skip OAuth
+        if ($this->discordOAuth->isAuthenticated()) {
+            $userInfo = $this->discordOAuth->getCurrentUser();
+            $this->createSsoTokenAndRedirect($userInfo, $orgSlug, $returnTo);
+            return;
+        }
+
+        // Not authenticated: generate state, store in SSO map, redirect to Discord
+        $state = bin2hex(random_bytes(16));
+        $_SESSION['sso_oauth_states'][$state] = [
+            'slug'      => $orgSlug,
+            'return_to' => $returnTo,
+            'state'     => $state,
+            'expires'   => time() + 300, // 5 min to complete OAuth
+        ];
+
+        $url = $this->discordOAuth->getAuthorizationUrl(sso: true, state: $state);
+        $this->redirect($url);
+    }
+
+    /**
+     * Handle the SSO callback after Discord OAuth.
+     *
+     * Creates a one-time token and renders an auto-submitting POST form
+     * to the container's /sso/callback (token in POST body, not URL).
+     */
+    private function handleSsoCallback(string $accessToken, array $ssoEntry, string $state): void
+    {
+        // Consume the state map entry
+        unset($_SESSION['sso_oauth_states'][$state]);
+
+        $orgSlug  = $ssoEntry['slug'] ?? '';
+        $returnTo = $ssoEntry['return_to'] ?? '/';
+
+        if ($orgSlug === '') {
+            $this->addFlash('error', trans('sso.errors.invalid_state'));
+            $this->redirect('/login');
+        }
+
+        $userInfo = $this->discordOAuth->fetchUserInfo($accessToken);
+
+        if ($userInfo['id'] === '') {
+            $this->addFlash('error', trans('auth.discord_callback_failed'));
+            $this->redirect('/login');
+        }
+
+        $this->createSsoTokenAndRedirect($userInfo, $orgSlug, $returnTo);
+    }
+
+    /**
+     * Create a one-time SSO token and render the auto-submitting POST form
+     * to the container's /sso/callback.
+     */
+    private function createSsoTokenAndRedirect(array $userInfo, string $orgSlug, string $returnTo): void
+    {
+        $token = $this->ssoService->createToken($userInfo, $orgSlug, $returnTo);
+
+        $baseDomain = $_ENV['BASE_DOMAIN'] ?? 'dsc.mywire.org';
+        $callbackUrl = 'https://' . $orgSlug . '.' . $baseDomain . '/sso/callback';
+
+        // Render an auto-submitting POST form (token in body, not URL)
+        // This prevents the token from appearing in browser history, URL bar, or Referer headers
+        http_response_code(200);
+        header('Content-Type: text/html; charset=utf-8');
+        echo '<!DOCTYPE html><html><head><meta charset="utf-8">'
+           . '<title>SSO Redirect</title>'
+           . '</head><body>'
+           . '<form id="ssoForm" method="POST" action="' . htmlspecialchars($callbackUrl, ENT_QUOTES) . '">'
+           . '<input type="hidden" name="token" value="' . htmlspecialchars($token, ENT_QUOTES) . '">'
+           . '</form>'
+           . '<noscript><p>JavaScript is required for SSO. '
+           . '<a href="' . htmlspecialchars($callbackUrl, ENT_QUOTES) . '">Continue</a></p></noscript>'
+           . '<script>document.forms["ssoForm"].submit();</script>'
+           . '</body></html>';
+        exit;
     }
 
     /**

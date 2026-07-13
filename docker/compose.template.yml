@@ -31,10 +31,16 @@ services:
       ORG_SLUG: {SLUG}
       ORG_DISCORD_GUILD_ID: {ORG_DISCORD_GUILD_ID}
       BOT_SECRET: {BOT_SECRET}
+      ORG_TIMEZONE: {ORG_TIMEZONE}
       # --- Discord OAuth (condivisi, stessa app del bot) ---
       DISCORD_CLIENT_ID: ${DISCORD_CLIENT_ID}
       DISCORD_CLIENT_SECRET: ${DISCORD_CLIENT_SECRET}
       DISCORD_REDIRECT_URI: {DISCORD_REDIRECT_URI}
+      # --- SSO (Centralized OAuth via Portal) ---
+      PORTAL_URL: ${PORTAL_URL:-}
+      # --- Registry API (portal, reached locally via Docker gateway) ---
+      REGISTRY_URL: ${REGISTRY_URL:-http://172.18.0.1:82/api/registry}
+      REGISTRY_API_KEY: ${REGISTRY_API_KEY}
       # --- Riferimento al bot (rete interna dsc-net) ---
       DISCORD_BOT_HOST: bot
       DISCORD_BOT_PORT: "8081"

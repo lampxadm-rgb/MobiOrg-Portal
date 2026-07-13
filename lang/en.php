@@ -62,6 +62,8 @@ return [
     'org.field.slug' => 'Slug',
     'org.field.name' => 'Name',
     'org.field.guild' => 'Discord Server',
+    'org.field.timezone' => 'Timezone',
+    'org.timezone_help' => 'The timezone for this organization. Used for the container site, database, and SSO tokens.',
     'org.field.bot_secret' => 'Bot Secret',
     'org.field.vhost' => 'Vhost Domain',
     'org.field.container' => 'Container',
@@ -161,4 +163,13 @@ return [
     'bot.logs_title' => 'Container Logs',
     'bot.logs_error' => 'Failed to retrieve logs.',
     'bot.logs_empty' => 'No logs available.',
+
+    // SSO (Cross-Domain Login)
+    'sso.errors.missing_org' => 'Missing organization identifier.',
+    'sso.errors.org_not_active' => 'Organization not found or not active.',
+    'sso.errors.invalid_state' => 'Invalid SSO state. Please try again.',
+    'sso.errors.missing_params' => 'Missing required parameters.',
+    'sso.errors.org_not_found' => 'Organization not found.',
+    'sso.errors.invalid_secret' => 'Invalid organization secret.',
+    'sso.errors.token_invalid' => 'SSO token invalid, expired, or already used.',
 ];

@@ -190,6 +190,7 @@ class OrgController extends Controller
             'discord_guild_id'   => $guildId !== '' ? (int)$guildId : null,
             'discord_owner_id'   => $discordId,
             'owner_discord_name' => $discordName,
+            'timezone'           => $this->getPostString('timezone'),
         ];
 
         try {

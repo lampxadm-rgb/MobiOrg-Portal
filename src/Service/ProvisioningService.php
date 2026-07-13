@@ -224,9 +224,10 @@ class ProvisioningService
         $dbPassword = bin2hex(random_bytes(16));
         $guildId = (string)($org['discord_guild_id'] ?? '');
         $botSecret = $org['bot_secret'] ?? '';
+        $orgTimezone = $org['timezone'] ?? 'Europe/Rome';
 
         $baseDomain = $_ENV['BASE_DOMAIN'] ?? '';
-        $redirectUri = 'https://' . $slug . '.' . $baseDomain . '/callback';
+        $redirectUri = 'https://' . $baseDomain . '/callback';
 
         $sshKeyPath = $_ENV['SSH_KEY_PORTAL'] ?? '/var/www/.ssh/id_dsc_portal_prod';
         $dscRepoUrl = $_ENV['DSC_REPO_URL'] ?? '';
@@ -248,6 +249,7 @@ class ProvisioningService
             '{DB_PASSWORD}'           => $dbPassword,
             '{ORG_DISCORD_GUILD_ID}'  => $guildId,
             '{BOT_SECRET}'            => $botSecret,
+            '{ORG_TIMEZONE}'          => $orgTimezone,
             '{DISCORD_REDIRECT_URI}'  => $redirectUri,
             '{SSH_KEY_PATH}'          => $sshKeyPath,
             '{DOCKER_NETWORK}'        => $dockerNetwork,
@@ -275,7 +277,10 @@ class ProvisioningService
         // PostgreSQL identifiers cannot contain hyphens — replace with underscores
         $dbSlug = str_replace('-', '_', $slug);
         $baseDomain = $_ENV['BASE_DOMAIN'] ?? '';
-        $redirectUri = 'https://' . $slug . '.' . $baseDomain . '/callback';
+        // SSO: redirect URI points to the portal's callback (single callback for all orgs)
+        $redirectUri = 'https://' . $baseDomain . '/callback';
+        // Portal public URL for SSO login redirects (browser-facing)
+        $portalUrl = 'https://' . $baseDomain;
 
         // Retrieve or generate DB credentials
         $creds = $this->getCachedDbCredentials($slug);
@@ -285,6 +290,7 @@ class ProvisioningService
 
         $guildId = (string)($org['discord_guild_id'] ?? '');
         $botSecret = $org['bot_secret'] ?? '';
+        $orgTimezone = $org['timezone'] ?? 'Europe/Rome';
 
         $discordClientId = $_ENV['DISCORD_CLIENT_ID'] ?? '';
         $discordClientSecret = $_ENV['DISCORD_CLIENT_SECRET'] ?? '';
@@ -330,12 +336,18 @@ class ProvisioningService
             'REGISTRY_URL=' . $registryUrl,
             'REGISTRY_API_KEY=' . $registryApiKey,
             '',
+            '# --- SSO (Centralized OAuth via Portal) ---',
+            'PORTAL_URL=' . $portalUrl,
+            '',
             '# --- Portal ---',
             'PORTAL_PORT=80',
             '',
             '# --- App ---',
             'APP_ENV=production',
             'APP_LANG=en',
+            '',
+            '# --- Timezone (per-org, configured at registration) ---',
+            'TIMEZONE=' . $orgTimezone,
             '',
         ];
 

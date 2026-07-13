@@ -151,8 +151,12 @@ $routes = [
     'GET /callback'        => [\App\Controller\AuthController::class, 'discordCallback'],
     'POST /logout/discord' => [\App\Controller\AuthController::class, 'discordLogout'],
 
+    // --- SSO (Cross-Domain Login for Container Sites) ---
+    'GET /sso/login'        => [\App\Controller\AuthController::class, 'ssoLogin'],
+
     // --- API: Registry (bot → portal) ---
     'GET /api/registry/routing' => [\App\Controller\Api\RegistryController::class, 'routing'],
+    'POST /api/registry/sso/consume' => [\App\Controller\Api\RegistryController::class, 'consumeSsoToken'],
 
     // --- ORG MANAGEMENT ---
     'GET /orgs'         => [\App\Controller\OrgController::class, 'index'],
@@ -245,6 +249,8 @@ $publicRoutes = [
     'GET /login/discord',
     'GET /callback',
     'POST /logout/discord',
+    // SSO (public — initiates/completes the cross-domain login flow)
+    'GET /sso/login',
 ];
 
 // Add the secret admin login paths to the public routes whitelist

@@ -21,6 +21,7 @@ DB_NAME="${DB_NAME:?DB_NAME non impostato}"
 DB_USER="${DB_USER:?DB_USER non impostato}"
 DB_PASSWORD="${DB_PASSWORD:?DB_PASSWORD non impostato}"
 ORG_SLUG="${ORG_SLUG:-default}"
+ORG_TIMEZONE="${ORG_TIMEZONE:-Europe/Rome}"
 # DISCORD_CLIENT_ID, DISCORD_CLIENT_SECRET, BOT_SECRET, ORG_DISCORD_GUILD_ID, ecc.
 # vengono scritti dall'entrypoint nel file .env di html/
 
@@ -166,6 +167,21 @@ VAPID_PUBLIC_KEY=${VAPID_PUBLIC_KEY:-}
 VAPID_PRIVATE_KEY=${VAPID_PRIVATE_KEY:-}
 
 ORG_DISCORD_GUILD_ID=${ORG_DISCORD_GUILD_ID:-}
+
+# --- SSO (Centralized OAuth via Portal) ---
+# PORTAL_URL: the portal's public HTTPS URL (browser redirects for SSO login)
+PORTAL_URL=${PORTAL_URL:-}
+# ORG_SLUG: this org's slug (used in SSO consume request for org identity binding)
+ORG_SLUG=${ORG_SLUG:-}
+
+# --- Registry API (portal, reached locally via Docker gateway) ---
+# REGISTRY_URL: local Docker gateway URL for SSO token consume + bot routing
+# REGISTRY_API_KEY: shared secret for X-REGISTRY-KEY header auth
+REGISTRY_URL=${REGISTRY_URL:-}
+REGISTRY_API_KEY=${REGISTRY_API_KEY:-}
+
+# --- Timezone (per-org, configured at registration) ---
+TIMEZONE=${ORG_TIMEZONE:-Europe/Rome}
 EOF
     chown dsc:www-data "${ENV_FILE}"
     chmod 640 "${ENV_FILE}"
@@ -297,10 +313,44 @@ setup_cron() {
 }
 
 # ---------------------------------------------------------------------------
+# Timezone Setup — configure system, PHP, and PostgreSQL timezone
+# ---------------------------------------------------------------------------
+setup_timezone() {
+    local tz="${ORG_TIMEZONE:-Europe/Rome}"
+
+    # Validate the timezone string
+    if [ -f "/usr/share/zoneinfo/${tz}" ]; then
+        ln -sf "/usr/share/zoneinfo/${tz}" /etc/localtime
+        echo "${tz}" > /etc/timezone
+        log "Timezone impostato: ${tz}"
+    else
+        log "WARNING: timezone '${tz}' non valido, uso Europe/Rome"
+        ln -sf /usr/share/zoneinfo/Europe/Rome /etc/localtime
+        echo "Europe/Rome" > /etc/timezone
+    fi
+
+    # PHP: set date.timezone in all php.ini versions
+    for ini in $(find /etc/php -name php.ini -type f 2>/dev/null); do
+        sed -i "s|;*date\.timezone.*|date.timezone = ${tz}|" "$ini"
+    done
+
+    # PostgreSQL: set timezone in postgresql.conf
+    local pgconf="/etc/postgresql/17/main/postgresql.conf"
+    if [ -f "$pgconf" ]; then
+        sed -i "s|^timezone.*|timezone = '${tz}'|" "$pgconf"
+        if ! grep -q "^timezone" "$pgconf"; then
+            echo "timezone = '${tz}'" >> "$pgconf"
+        fi
+        log "PostgreSQL timezone impostato: ${tz}"
+    fi
+}
+
+# ---------------------------------------------------------------------------
 # MAIN
 # ---------------------------------------------------------------------------
 log "Avvio container DSC per org: ${ORG_SLUG}"
 
+setup_timezone
 clone_or_pull_repo
 run_composer
 write_env_file
