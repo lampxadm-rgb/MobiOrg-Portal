@@ -124,6 +124,12 @@ if (isset($pathInfo['extension']) && in_array(strtolower($pathInfo['extension'])
     exit;
 }
 
+// --- Bot API port guard: only serve /api/registry/* on the configured local port ---
+// Requests from the public internet (port 443) fall through to the 404 handler.
+// PORTAL_REGISTRY_PORT defaults to 82 (the local vhost for bot→portal communication).
+$skipRegistryRoutes = str_starts_with($requestUri, '/api/registry/')
+    && (int)($_SERVER['SERVER_PORT'] ?? 0) !== (int)($_ENV['PORTAL_REGISTRY_PORT'] ?? 82);
+
 // --- CSRF Guard (global, for all POST except /api/registry/*) ---
 if ($requestMethod === 'POST' && !str_starts_with($requestUri, '/api/registry/')) {
     App\Core\Middleware::requireCsrfValid();
@@ -295,7 +301,7 @@ function requireAuthOrRedirect(string $routeKey): void
 // --- Route Dispatcher ---
 try {
     // 1. Static route table
-    if (isset($routes[$routeKey])) {
+    if (!$skipRegistryRoutes && isset($routes[$routeKey])) {
         // API registry routes need key auth
         if (str_starts_with($requestUri, '/api/registry/')) {
             App\Core\Middleware::requireRegistryKey();
@@ -317,7 +323,7 @@ try {
 
     // 2. Dynamic route table (regex)
     foreach ($dynamicRoutes as $pattern => $routeInfo) {
-        if (preg_match($pattern, $routeKey, $matches)) {
+        if (!$skipRegistryRoutes && preg_match($pattern, $routeKey, $matches)) {
             // API registry routes need key auth
             if (str_starts_with($requestUri, '/api/registry/')) {
                 App\Core\Middleware::requireRegistryKey();

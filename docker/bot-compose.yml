@@ -26,10 +26,11 @@ services:
       # --- Repo GitHub del bot ---
       BOT_REPO_URL: ${BOT_REPO_URL}
       BOT_REPO_BRANCH: ${BOT_REPO_BRANCH:-main}
-      DSC_REPO_URL: ${DSC_REPO_URL}
-      DSC_REPO_BRANCH: ${DSC_REPO_BRANCH:-main}
+      #DSC_REPO_URL: ${DSC_REPO_URL}
+      #DSC_REPO_BRANCH: ${DSC_REPO_BRANCH:-main}
       # --- Portal Registry API (routing table) ---
-      REGISTRY_URL: ${REGISTRY_URL:-https://dsc.mywire.org/api/registry}
+      # Il bot raggiunge il portal localmente via gateway dsc-net (172.18.0.1:82)
+      REGISTRY_URL: ${REGISTRY_URL:-http://172.18.0.1:82/api/registry}
       REGISTRY_API_KEY: ${REGISTRY_API_KEY}
       # --- Bot HTTP API (ascolta su questa porta) ---
       BOT_HOST: "0.0.0.0"

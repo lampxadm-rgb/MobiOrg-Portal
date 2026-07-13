@@ -46,12 +46,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # 2) Configurazione Apache
 #    - abilita mod_rewrite (necessario per il .htaccess di html/)
 #    - ServerName default (evita warning)
-#    - espone la porta 80 interna del container
+#    - espone la porta 80 (sito pubblico) e 81 (API bot, rete interna dsc-net)
 # ---------------------------------------------------------------------------
 RUN a2enmod rewrite proxy proxy_http ssl headers \
     && echo "ServerName localhost" >> /etc/apache2/apache2.conf
 
-EXPOSE 80
+EXPOSE 80 81
 
 # ---------------------------------------------------------------------------
 # 3) Directory di lavoro: /var/www/html è dove verrà clonato il repo.

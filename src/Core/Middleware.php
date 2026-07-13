@@ -123,9 +123,32 @@ class Middleware
         $remoteAddr = $_SERVER['REMOTE_ADDR'] ?? '';
         $allowedHosts = ['127.0.0.1', '::1'];
 
-        $registryAllowedHost = $_ENV['REGISTRY_ALLOWED_HOST'] ?? '';
-        if ($registryAllowedHost !== '') {
-            $allowedHosts[] = $registryAllowedHost;
+        // REGISTRY_ALLOWED_HOST può contenere multipli valori separati da virgola
+        // (es. "172.18.0.1" o "172.18.0.0/16" per la rete dsc-net dei container Docker)
+        $registryAllowedHosts = $_ENV['REGISTRY_ALLOWED_HOST'] ?? '';
+        if ($registryAllowedHosts !== '') {
+            foreach (explode(',', $registryAllowedHosts) as $host) {
+                $host = trim($host);
+                if ($host === '') {
+                    continue;
+                }
+                // Se contiene '/', è un CIDR range (es. 172.18.0.0/16)
+                if (str_contains($host, '/')) {
+                    if (self::ipInCidr($remoteAddr, $host)) {
+                        $allowedHosts[] = $remoteAddr;
+                        break;
+                    }
+                } else {
+                    // Se è un nome DNS, risolvi con gethostbyname (come DISCORD_BOT_HOST)
+                    if (!filter_var($host, FILTER_VALIDATE_IP)) {
+                        $resolved = @gethostbyname($host);
+                        if ($resolved && $resolved !== $host) {
+                            $host = $resolved;
+                        }
+                    }
+                    $allowedHosts[] = $host;
+                }
+            }
         }
 
         if (!in_array($remoteAddr, $allowedHosts, true)) {
@@ -134,5 +157,25 @@ class Middleware
             echo json_encode(['error' => trans('api.errors.unauthorized')]);
             exit;
         }
+    }
+
+    /**
+     * Check if an IP address is within a CIDR range.
+     * Supports IPv4 only (sufficient for Docker networks).
+     */
+    private static function ipInCidr(string $ip, string $cidr): bool
+    {
+        [$subnet, $maskBits] = explode('/', $cidr, 2);
+        $maskBits = (int)$maskBits;
+        if ($maskBits < 0 || $maskBits > 32) {
+            return false;
+        }
+        $ipLong = ip2long($ip);
+        $subnetLong = ip2long($subnet);
+        if ($ipLong === false || $subnetLong === false) {
+            return false;
+        }
+        $mask = $maskBits === 0 ? 0 : ~((1 << (32 - $maskBits)) - 1);
+        return ($ipLong & $mask) === ($subnetLong & $mask);
     }
 }

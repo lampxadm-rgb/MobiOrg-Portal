@@ -155,7 +155,11 @@ REGISTER_SECRET=${BOT_SECRET:-}
 
 DISCORD_BOT_HOST=${DISCORD_BOT_HOST:-bot}
 DISCORD_BOT_PORT=${DISCORD_BOT_PORT:-8081}
-PORTAL_PORT=80
+# Porta interna del vhost Apache dedicato alle API bot ( rete interna dsc-net )
+# Il port guard di html/public/index.php confronta SERVER_PORT con PORTAL_PORT:
+#   - richiesta pubblica (reverse proxy host:443 -> container:80) -> 80 != 81 -> bot routes bloccate
+#   - richiesta bot (container:81) -> 81 == 81 -> bot routes permesse
+PORTAL_PORT=81
 
 WEB_PUSH_MAIL=${WEB_PUSH_MAIL:-mailto:admin@dsc.com}
 VAPID_PUBLIC_KEY=${VAPID_PUBLIC_KEY:-}
@@ -236,8 +240,14 @@ PGCONF
 setup_apache() {
     log "Configurazione Apache..."
     
-    # Sostituisci il vhost default con DocumentRoot corretto
+    # Aggiunge la porta 81 per il vhost delle API bot ( rete interna dsc-net )
+    if ! grep -q '^Listen 81' /etc/apache2/ports.conf 2>/dev/null; then
+        echo 'Listen 81' >> /etc/apache2/ports.conf
+    fi
+    
+    # Sostituisci il vhost default con DocumentRoot corretto + vhost :81 per le API bot
     cat > /etc/apache2/sites-available/000-default.conf <<'EOF'
+# Vhost pubblico (porta 80) — raggiungibile via reverse proxy host:443
 <VirtualHost *:80>
     DocumentRoot /var/www/html/public
     <Directory /var/www/html>
@@ -251,6 +261,23 @@ setup_apache() {
     
     ErrorLog ${APACHE_LOG_DIR}/error.log
     CustomLog ${APACHE_LOG_DIR}/access.log combined
+</VirtualHost>
+
+# Vhost API bot (porta 81) — raggiungibile solo dalla rete interna dsc-net
+# (dal container dsc-bot). NON esposto sull'host (nessun ports: mapping nel compose).
+<VirtualHost *:81>
+    DocumentRoot /var/www/html/public
+    <Directory /var/www/html>
+        AllowOverride All
+        Require all granted
+    </Directory>
+    <Directory /var/www/html/public>
+        AllowOverride All
+        Require all granted
+    </Directory>
+    
+    ErrorLog ${APACHE_LOG_DIR}/bot-error.log
+    CustomLog ${APACHE_LOG_DIR}/bot-access.log combined
 </VirtualHost>
 EOF
 

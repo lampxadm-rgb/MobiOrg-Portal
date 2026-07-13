@@ -185,7 +185,7 @@ class OrgService
             throw new \InvalidArgumentException('Guild ID already registered.');
         }
 
-        $baseDomain = $_ENV['BASE_DOMAIN'] ?? 'dsc.mywire.org';
+        $baseDomain = $_ENV['BASE_DOMAIN'] ?? '';
         $containerName = 'dsc-' . $slug;
         $vhostDomain = $slug . '.' . $baseDomain;
         $dbName = 'dsc_org_' . $slug;

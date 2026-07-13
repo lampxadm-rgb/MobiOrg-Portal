@@ -225,7 +225,7 @@ class ProvisioningService
         $guildId = (string)($org['discord_guild_id'] ?? '');
         $botSecret = $org['bot_secret'] ?? '';
 
-        $baseDomain = $_ENV['BASE_DOMAIN'] ?? 'dsc.mywire.org';
+        $baseDomain = $_ENV['BASE_DOMAIN'] ?? '';
         $redirectUri = 'https://' . $slug . '.' . $baseDomain . '/callback';
 
         $sshKeyPath = $_ENV['SSH_KEY_PORTAL'] ?? '/var/www/.ssh/id_dsc_portal_prod';
@@ -274,7 +274,7 @@ class ProvisioningService
         $slug = $org['slug'];
         // PostgreSQL identifiers cannot contain hyphens — replace with underscores
         $dbSlug = str_replace('-', '_', $slug);
-        $baseDomain = $_ENV['BASE_DOMAIN'] ?? 'dsc.mywire.org';
+        $baseDomain = $_ENV['BASE_DOMAIN'] ?? '';
         $redirectUri = 'https://' . $slug . '.' . $baseDomain . '/callback';
 
         // Retrieve or generate DB credentials
@@ -289,7 +289,9 @@ class ProvisioningService
         $discordClientId = $_ENV['DISCORD_CLIENT_ID'] ?? '';
         $discordClientSecret = $_ENV['DISCORD_CLIENT_SECRET'] ?? '';
         $registryApiKey = $_ENV['REGISTRY_API_KEY'] ?? '';
-        $registryUrl = 'https://' . $baseDomain . '/api/registry';
+        // Il bot raggiunge il portal localmente via gateway dsc-net, non via internet
+        $registryUrl = 'http://' . ($_ENV['PORTAL_INTERNAL_HOST'] ?? '172.18.0.1')
+            . ':' . ($_ENV['PORTAL_REGISTRY_PORT'] ?? '82') . '/api/registry';
 
         // Repo URL + branch (needed by docker-compose ${VAR} interpolation)
         $dscRepoUrl = $_ENV['DSC_REPO_URL'] ?? '';
@@ -362,7 +364,7 @@ class ProvisioningService
 
         $replacements = [
             '{SLUG}'          => $slug,
-            '{VHOST_DOMAIN}'  => $org['vhost_domain'] ?? ($slug . '.' . ($_ENV['BASE_DOMAIN'] ?? 'dsc.mywire.org')),
+            '{VHOST_DOMAIN}'  => $org['vhost_domain'] ?? ($slug . '.' . ($_ENV['BASE_DOMAIN'] ?? '')),
             '{CONTAINER_IP}'  => $containerIp,
             '{CERT_PATH}'     => $certPath,
             '{KEY_PATH}'      => $keyPath,
@@ -565,7 +567,7 @@ class ProvisioningService
             return ['success' => false, 'output' => 'CERTBOT_CERT_NAME not configured'];
         }
 
-        $baseDomain = $_ENV['BASE_DOMAIN'] ?? 'dsc.mywire.org';
+        $baseDomain = $_ENV['BASE_DOMAIN'] ?? '';
         $newDomain = $slug . '.' . $baseDomain;
 
         $existing = $this->getExistingCertDomains();
