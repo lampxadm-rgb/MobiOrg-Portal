@@ -242,7 +242,8 @@ class OrgController extends Controller
                 $botInviteUrl = 'https://discord.com/oauth2/authorize?client_id='
                     . urlencode($botClientId)
                     . '&guild_id=' . urlencode((string)$guildId)
-                    . '&scope=bot&permissions=0';
+                    . '&scope=bot+applications.commands'
+                    . '&permissions=0';
             }
         }
 
@@ -344,6 +345,115 @@ class OrgController extends Controller
     public function reprovision(int $id): void
     {
         $this->provision($id);
+    }
+
+    /**
+     * GET /org/{id}/logs — View container logs (HTMX partial, portal admin only).
+     */
+    public function logs(int $id): void
+    {
+        $this->requirePortalAdmin();
+
+        $org = $this->orgService->getOrgById($id);
+        if ($org === null) {
+            $this->addFlash('error', trans('org.errors.not_found'));
+            $this->redirect('/orgs');
+        }
+
+        $lines = $this->getQueryInt('lines', 100);
+        $type = $this->getQuery('type', 'docker');
+        $slug = $org['slug'] ?? '';
+
+        // Only allow log retrieval for provisioned containers
+        if (($org['provisioning_state'] ?? '') !== 'active') {
+            $this->renderPartial('orgs/_logs', [
+                'logs'    => '',
+                'success' => false,
+                'error'   => trans('org.logs_not_provisioned'),
+            ]);
+            return;
+        }
+
+        $prov = $this->provisioningService();
+
+        if ($type === 'error' || $type === 'access') {
+            $result = $prov->getContainerApacheLogs($slug, $type, $lines);
+        } else {
+            $result = $prov->getContainerLogs($slug, $lines);
+        }
+
+        $this->renderPartial('orgs/_logs', [
+            'logs'    => $result['output'],
+            'success' => $result['success'],
+            'error'   => null,
+        ]);
+    }
+
+    /**
+     * POST /org/{id}/restart — Restart the org's container (portal admin only).
+     *
+     * Updates code from repo + regenerates .env + runs composer via entrypoint.
+     * Lighter than reprovision — doesn't recreate the container.
+     */
+    public function restart(int $id): void
+    {
+        $this->requirePortalAdmin();
+
+        $org = $this->orgService->getOrgById($id);
+        if ($org === null) {
+            $this->addFlash('error', trans('org.errors.not_found'));
+            $this->redirect('/orgs');
+        }
+
+        if (($org['provisioning_state'] ?? '') !== 'active') {
+            $this->addFlash('error', trans('org.restart_not_provisioned'));
+            $this->redirect('/org/' . $id);
+        }
+
+        $result = $this->provisioningService()->restartContainer($org['slug']);
+
+        if ($result['success']) {
+            $this->addFlash('success', trans('org.restart_success'));
+        } else {
+            $this->addFlash('error', trans('org.restart_failed', ['error' => $result['output']]));
+            error_log('Container restart failed for org ' . $id . ': ' . $result['output']);
+        }
+
+        $this->redirect('/org/' . $id);
+    }
+
+    /**
+     * POST /org/{id}/rebuild — Rebuild the Docker image and recreate the container (portal admin only).
+     *
+     * Rebuilds the base image (dsc-instance:base) from portal/docker/ files,
+     * then recreates the container with the new image. Volumes (DB + code) are preserved.
+     * Needed when entrypoint.sh, setup_db.sql, or update_db.sql change.
+     */
+    public function rebuild(int $id): void
+    {
+        $this->requirePortalAdmin();
+
+        $org = $this->orgService->getOrgById($id);
+        if ($org === null) {
+            $this->addFlash('error', trans('org.errors.not_found'));
+            $this->redirect('/orgs');
+        }
+
+        if (($org['provisioning_state'] ?? '') !== 'active') {
+            $this->addFlash('error', trans('org.rebuild_not_provisioned'));
+            $this->redirect('/org/' . $id);
+        }
+
+        $result = $this->provisioningService()->rebuildImage($org['slug']);
+
+        if ($result['success']) {
+            $this->addFlash('success', trans('org.rebuild_started'));
+        } else {
+            $this->addFlash('error', trans('org.rebuild_failed', ['error' => $result['output']]));
+            error_log('Image rebuild failed for org ' . $id . ': ' . $result['output']);
+        }
+
+        $this->redirect('/org/' . $id);
     }
 
     /**

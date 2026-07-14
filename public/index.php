@@ -189,6 +189,11 @@ $dynamicRoutes = [
         \App\Controller\OrgController::class, 'show',
         fn($m) => [(int)$m[1]],
     ],
+    // GET /org/{id}/logs — container logs (HTMX partial, portal admin only)
+    '#^GET /org/(\d+)/logs$#' => [
+        \App\Controller\OrgController::class, 'logs',
+        fn($m) => [(int)$m[1]],
+    ],
     // POST /org/{id}/suspend
     '#^POST /org/(\d+)/suspend$#' => [
         \App\Controller\OrgController::class, 'suspend',
@@ -212,6 +217,16 @@ $dynamicRoutes = [
     // POST /org/{id}/provision
     '#^POST /org/(\d+)/provision$#' => [
         \App\Controller\OrgController::class, 'provision',
+        fn($m) => [(int)$m[1]],
+    ],
+    // POST /org/{id}/restart
+    '#^POST /org/(\d+)/restart$#' => [
+        \App\Controller\OrgController::class, 'restart',
+        fn($m) => [(int)$m[1]],
+    ],
+    // POST /org/{id}/rebuild — rebuild Docker image + recreate container
+    '#^POST /org/(\d+)/rebuild$#' => [
+        \App\Controller\OrgController::class, 'rebuild',
         fn($m) => [(int)$m[1]],
     ],
     // POST /org/{id}/deprovision

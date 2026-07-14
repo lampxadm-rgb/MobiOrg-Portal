@@ -59,14 +59,15 @@ class RegistryService
         foreach ($rows as $row) {
             $guildId = (string)$row['discord_guild_id'];
             $table[$guildId] = [
-                'slug'       => $row['slug'],
-                'site_url'   => $this->buildSiteUrl(
+                'slug'          => $row['slug'],
+                'site_url'      => $this->buildSiteUrl(
                     $row['vhost_domain'],
                     $row['internal_host'],
                     (int)$row['internal_port']
                 ),
-                'bot_secret' => $row['bot_secret'],
-                'config'     => $this->decodeConfig($row['config']),
+                'bot_secret'    => $row['bot_secret'],
+                'internal_host' => $row['internal_host'],
+                'config'        => $this->decodeConfig($row['config']),
             ];
         }
 
@@ -114,6 +115,7 @@ class RegistryService
                 (int)$row['internal_port']
             ),
             'bot_secret'         => $row['bot_secret'],
+            'internal_host'      => $row['internal_host'],
             'config'             => $this->decodeConfig($row['config']),
             'status'             => $row['status'],
             'provisioning_state' => $row['provisioning_state'],

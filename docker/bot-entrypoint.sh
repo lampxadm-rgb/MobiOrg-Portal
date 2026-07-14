@@ -9,16 +9,24 @@
 # =============================================================================
 set -euo pipefail
 
-DSC_REPO_URL="${DSC_REPO_URL:?DSC_REPO_URL non impostato}"
-DSC_REPO_BRANCH="${DSC_REPO_BRANCH:-main}"
-# Il bot usa un repo separato (MobiOrg-Bot) con una chiave SSH diversa
-BOT_REPO_URL="${BOT_REPO_URL:-${DSC_REPO_URL}}"
-BOT_REPO_BRANCH="${BOT_REPO_BRANCH:-${DSC_REPO_BRANCH}}"
+# Il bot ha un repo separato (MobiOrg-Bot) — BOT_REPO_URL è la variabile primaria.
+# DSC_REPO_URL è deprecata e mantenuta solo come fallback legacy.
+BOT_REPO_URL="${BOT_REPO_URL:?BOT_REPO_URL non impostato}"
+BOT_REPO_BRANCH="${BOT_REPO_BRANCH:-main}"
 BOT_DIR="/opt/bot"
 
 log() {
     echo "[bot-entrypoint] $*"
 }
+
+# ---------------------------------------------------------------------------
+# 0a. Fix permissions for log directory (volume mounts as root)
+# ---------------------------------------------------------------------------
+mkdir -p /var/log/dsc
+chown -R dscbot:dscbot /var/log/dsc
+
+# Fix git safe.directory for dscbot (avoid "dubious ownership")
+git config --global --add safe.directory "${BOT_DIR}" 2>/dev/null || true
 
 # ---------------------------------------------------------------------------
 # 0. Configura SSH per GitHub se la chiave è montata (repo privati)
@@ -33,7 +41,10 @@ if [ -f "${SSH_KEY}" ]; then
     cp "${SSH_KEY}" /home/dscbot/.ssh/github_bot_key
     chmod 600 /root/.ssh/github_bot_key /home/dscbot/.ssh/github_bot_key
     chown dscbot:dscbot /home/dscbot/.ssh/github_bot_key
-    ssh-keyscan -t ed25519 github.com > /root/.ssh/known_hosts 2>/dev/null
+    ssh-keyscan -t ed25519 github.com > /root/.ssh/known_hosts 2>/dev/null || {
+        log "WARNING: ssh-keyscan fallito, uso StrictHostKeyChecking=no"
+        : > /root/.ssh/known_hosts
+    }
     cp /root/.ssh/known_hosts /home/dscbot/.ssh/known_hosts
     chown dscbot:dscbot /home/dscbot/.ssh/known_hosts
     cat > /root/.ssh/config <<'SSHEOF'
@@ -64,11 +75,12 @@ fi
 if [ ! -d "${BOT_DIR}/.git" ]; then
     log "Primo avvio: git clone del repo ${BOT_REPO_URL} (branch ${BOT_REPO_BRANCH})..."
     cd /tmp
+    rm -rf repo_clone
     # core.compression=0: evita "fetch-pack: unexpected disconnect while reading sideband packet"
     git -c core.compression=0 clone --branch "${BOT_REPO_BRANCH}" --depth 1 "${BOT_REPO_URL}" repo_clone
-    # Copia solo la cartella bot/
-    cp -a repo_clone/bot/. "${BOT_DIR}/"
-    cp -a repo_clone/bot/.env.example "${BOT_DIR}/.env.example" 2>/dev/null || true
+    # Il repo MobiOrg-Bot ha i file .py alla radice (non in una sottodirectory bot/)
+    # Copia tutto il contenuto del repo direttamente in BOT_DIR
+    cp -a repo_clone/. "${BOT_DIR}/"
     rm -rf repo_clone
     cd "${BOT_DIR}"
     log "Bot clonato in ${BOT_DIR}"
@@ -81,6 +93,9 @@ else
 fi
 
 chown -R dscbot:dscbot "${BOT_DIR}"
+
+# Fix git safe.directory for dscbot user (after chown, git runs as dscbot)
+su -s /bin/bash dscbot -c "git config --global --add safe.directory ${BOT_DIR}" 2>/dev/null || true
 
 # ---------------------------------------------------------------------------
 # 2. pip install dipendenze

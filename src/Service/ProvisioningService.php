@@ -234,7 +234,6 @@ class ProvisioningService
         $dscRepoBranch = $_ENV['DSC_REPO_BRANCH'] ?? 'main';
         $dockerNetwork = $_ENV['DOCKER_NETWORK'] ?? 'dsc-net';
         $dscImage = $_ENV['DSC_INSTANCE_IMAGE'] ?? 'dsc-instance:base';
-        $migrationHostDir = $_ENV['MIGRATION_HOST_DIR'] ?? '/var/www/dsc_new/migration';
 
         // Store generated DB credentials in the org's instance .env via a sidecar.
         // The compose template uses env vars for repo/Discord (shared) and inline
@@ -254,7 +253,6 @@ class ProvisioningService
             '{SSH_KEY_PATH}'          => $sshKeyPath,
             '{DOCKER_NETWORK}'        => $dockerNetwork,
             '{DSC_INSTANCE_IMAGE}'    => $dscImage,
-            '{MIGRATION_HOST_DIR}'    => $migrationHostDir,
         ];
 
         $compiled = strtr($template, $replacements);
@@ -317,7 +315,6 @@ class ProvisioningService
             '# --- Repo GitHub (per docker-compose interpolation) ---',
             'DSC_REPO_URL=' . $dscRepoUrl,
             'DSC_REPO_BRANCH=' . $dscRepoBranch,
-            'MIGRATION_DIR=/var/www/migration',
             '',
             '# --- Discord OAuth (shared app) ---',
             'DISCORD_CLIENT_ID=' . $discordClientId,
@@ -437,6 +434,78 @@ class ProvisioningService
     }
 
     /**
+     * Restart a container (pulls latest code from repo via entrypoint, regenerates .env, runs composer).
+     * Lighter than reprovision — doesn't recreate the container, just restarts it.
+     * The entrypoint.sh runs git fetch + reset --hard + composer install + write_env_file on every restart.
+     *
+     * @param string $slug Org slug
+     * @return array{success: bool, output: string, exit_code: int}
+     */
+    public function restartContainer(string $slug): array
+    {
+        $containerName = 'dsc-' . $slug;
+        $cmd = sprintf('sudo docker restart %s 2>&1', escapeshellarg($containerName));
+        return $this->executeCommand($cmd);
+    }
+
+    /**
+     * Rebuild the base Docker image (picks up new entrypoint.sh, setup_db.sql, update_db.sql)
+     * and recreate the container with the new image. Volumes are preserved (DB data safe).
+     *
+     * Runs asynchronously in the background via nohup to avoid blocking PHP-FPM workers.
+     * Output is logged to /tmp/dsc-rebuild-{slug}.log.
+     * Status is tracked in /tmp/dsc-rebuild-{slug}.status.
+     *
+     * @param string $slug Org slug
+     * @return array{success: bool, output: string, exit_code: int}
+     */
+    public function rebuildImage(string $slug): array
+    {
+        $dockerDir  = $this->getDockerDir();
+        $instanceDir = $this->getInstancesDir() . '/' . $slug;
+        $logFile    = "/tmp/dsc-rebuild-{$slug}.log";
+        $statusFile = "/tmp/dsc-rebuild-{$slug}.status";
+        $scriptFile = "/tmp/dsc-rebuild-{$slug}.sh";
+
+        // Write a small script that runs build + recreate in the background.
+        // IMPORTANT: use \$ to escape shell variables from PHP heredoc interpolation.
+        $script = <<<BASH
+#!/bin/bash
+echo "running" > "{$statusFile}"
+echo "=== Rebuild started at \$(date) ===" > "{$logFile}"
+echo "" >> "{$logFile}"
+echo "--- Step 1: docker build (DOCKER_BUILDKIT=0) ---" >> "{$logFile}"
+sudo env DOCKER_BUILDKIT=0 docker build -t dsc-instance:base {$dockerDir} >> "{$logFile}" 2>&1
+BUILD_EXIT=\$?
+echo "" >> "{$logFile}"
+echo "--- Step 2: docker compose up --force-recreate ---" >> "{$logFile}"
+cd {$instanceDir} && sudo docker compose up -d --force-recreate >> "{$logFile}" 2>&1
+COMPOSE_EXIT=\$?
+echo "" >> "{$logFile}"
+echo "=== Rebuild finished at \$(date) (build_exit=\$BUILD_EXIT, compose_exit=\$COMPOSE_EXIT) ===" >> "{$logFile}"
+if [ \$BUILD_EXIT -eq 0 ] && [ \$COMPOSE_EXIT -eq 0 ]; then
+    echo "success" > "{$statusFile}"
+else
+    echo "failed" > "{$statusFile}"
+fi
+BASH;
+
+        file_put_contents($scriptFile, $script);
+        chmod($scriptFile, 0755);
+
+        // Launch in background with nohup — detaches from PHP process
+        $cmd = sprintf('nohup %s > /dev/null 2>&1 &', escapeshellarg($scriptFile));
+        $this->executeCommand($cmd);
+
+        // Return immediately — the build is running in the background
+        return [
+            'success'   => true, // means "started successfully", not "build completed"
+            'output'    => "Rebuild started in background. Log: {$logFile}",
+            'exit_code' => 0,
+        ];
+    }
+
+    /**
      * Poll docker inspect for container health status.
      *
      * @param string $slug    Org slug
@@ -525,6 +594,46 @@ class ProvisioningService
         }
 
         return null;
+    }
+
+    /**
+     * Get the docker container logs (tail) for an org container.
+     *
+     * @param string $slug Org slug
+     * @param int $lines Number of lines to tail (default 100, max 500)
+     * @return array{success: bool, output: string}
+     */
+    public function getContainerLogs(string $slug, int $lines = 100): array
+    {
+        $lines = max(1, min($lines, 500));
+        $containerName = 'dsc-' . $slug;
+        $cmd = sprintf('sudo docker logs --tail %d %s 2>&1', $lines, escapeshellarg($containerName));
+        $result = $this->executeCommand($cmd);
+        return ['success' => $result['success'], 'output' => $result['output']];
+    }
+
+    /**
+     * Get Apache logs from inside an org container (error.log or access.log).
+     *
+     * @param string $slug Org slug
+     * @param string $type 'error' or 'access'
+     * @param int $lines Number of lines to tail (default 100, max 500)
+     * @return array{success: bool, output: string}
+     */
+    public function getContainerApacheLogs(string $slug, string $type = 'error', int $lines = 100): array
+    {
+        $lines = max(1, min($lines, 500));
+        $type = ($type === 'access') ? 'access' : 'error'; // whitelist
+        $containerName = 'dsc-' . $slug;
+        $logPath = '/var/log/apache2/' . $type . '.log';
+        $cmd = sprintf(
+            'sudo docker exec %s tail -n %d %s 2>&1',
+            escapeshellarg($containerName),
+            $lines,
+            escapeshellarg($logPath)
+        );
+        $result = $this->executeCommand($cmd);
+        return ['success' => $result['success'], 'output' => $result['output']];
     }
 
     // =========================================================================
@@ -707,8 +816,10 @@ class ProvisioningService
         $exitCode = (int)proc_close($proc);
         $output = $stdout . $stderr;
 
-        // Log for debugging (truncated to avoid huge logs)
-        error_log('[Provisioning] cmd: ' . $cmd . ' exit=' . $exitCode . ' out=' . substr($output, 0, 500));
+        // Log to a dedicated file (type 3) instead of Apache's error_log,
+        // so successful commands don't appear in /var/log/apache2/*_error.log
+        $logLine = sprintf('[%s] [Provisioning] exit=%d cmd=%s out=%s', date('Y-m-d H:i:s'), $exitCode, $cmd, substr($output, 0, 500));
+        @error_log($logLine . "\n", 3, '/var/log/dsc-portal-provisioning.log');
 
         return [
             'success'   => $exitCode === 0,

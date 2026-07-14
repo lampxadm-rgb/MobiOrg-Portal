@@ -26,7 +26,7 @@ ORG_TIMEZONE="${ORG_TIMEZONE:-Europe/Rome}"
 # vengono scritti dall'entrypoint nel file .env di html/
 
 HTML_DIR="/var/www/html"
-MIGRATION_DIR="${MIGRATION_DIR:-${HTML_DIR}/migration}"
+SETUP_DB_FILE="/usr/local/share/setup_db.sql"
 ENV_FILE="${HTML_DIR}/.env"
 
 log() {
@@ -37,13 +37,6 @@ log() {
 # 1. Clona/aggiorna il codice dal repo GitHub
 # ---------------------------------------------------------------------------
 clone_or_pull_repo() {
-    # Se la dir è già popolata (es. volume mount con codice esistente), salta git clone
-    if [ -f "${HTML_DIR}/public/index.php" ]; then
-        log "Codice già presente in ${HTML_DIR} (mount o clone precedente) — salto git clone/pull"
-        chown -R dsc:www-data "${HTML_DIR}" 2>/dev/null || true
-        return 0
-    fi
-
     # Configura SSH per GitHub se la chiave è montata (repo privati)
     # Usa alias Host (github-portal) come nel vecchio progetto, per supportare
     # chiavi diverse per repo diversi sullo stesso host github.com
@@ -229,14 +222,14 @@ PGCONF
     su -s /bin/bash postgres -c "psql -c \"ALTER DATABASE ${DB_NAME} OWNER TO ${DB_USER};\""
     su -s /bin/bash postgres -c "psql -d ${DB_NAME} -c \"GRANT ALL ON SCHEMA public TO ${DB_USER};\""
 
-    # Esegue migration setup_*.sql se il DB è vuoto (0 tabelle = nuovo)
+    # Esegue setup_db.sql se il DB è vuoto (0 tabelle = nuovo)
     TABLE_COUNT=$(su -s /bin/bash postgres -c "psql -d ${DB_NAME} -tAc \"SELECT count(*) FROM information_schema.tables WHERE table_schema='public'\"" 2>/dev/null | tr -d '[:space:]')
     TABLE_COUNT="${TABLE_COUNT:-0}"
-    if [ "${TABLE_COUNT}" = "0" ] && [ -d "${MIGRATION_DIR}" ]; then
-        log "DB nuovo (0 tabelle) — esecuzione migration setup_*.sql..."
+    if [ "${TABLE_COUNT}" = "0" ] && [ -f "${SETUP_DB_FILE}" ]; then
+        log "DB nuovo (0 tabelle) — esecuzione setup_db.sql..."
         /usr/local/bin/init-db.sh
     else
-        log "DB già inizializzato (${TABLE_COUNT} tabelle) — migration saltata"
+        log "DB già inizializzato (${TABLE_COUNT} tabelle) — setup saltato"
     fi
 
     # Configura pg_hba per allow TCP locale con password
@@ -251,6 +244,59 @@ PGCONF
 }
 
 # ---------------------------------------------------------------------------
+# 4b. Esegue update_db.sql se presente e non già applicato (update schema)
+#     Il file viene copiato nell'immagine (portal/docker/update_db.sql).
+#     Tracking via hash nella tabella _applied_db_updates — se il hash
+#     cambia (nuovo contenuto), l'update viene ri-eseguito.
+# ---------------------------------------------------------------------------
+run_db_update() {
+    local UPDATE_FILE="/usr/local/share/update_db.sql"
+    local TRACKING_TABLE="_applied_db_updates"
+    
+    if [ ! -f "${UPDATE_FILE}" ]; then
+        log "Nessun file update_db.sql trovato — salto update DB"
+        return 0
+    fi
+    
+    # Skip if file is empty or only comments/whitespace
+    if [ ! -s "${UPDATE_FILE}" ] || ! grep -vE '^\s*(--|#|$)' "${UPDATE_FILE}" | grep -q .; then
+        log "update_db.sql vuoto o solo commenti — salto update DB"
+        return 0
+    fi
+    
+    # Avvia PG temporaneamente (setup_database lo ha fermato)
+    log "Avvio PostgreSQL per update DB..."
+    su -s /bin/bash postgres -c "/usr/lib/postgresql/17/bin/pg_ctl -D /var/lib/postgresql/17/main -l /tmp/pg-update.log -o '-c config_file=/etc/postgresql/17/main/postgresql.conf' start" 2>&1 || true
+    sleep 3
+    
+    # Crea tabella di tracking se non esiste
+    su -s /bin/bash postgres -c "psql -d ${DB_NAME} -c \"CREATE TABLE IF NOT EXISTS ${TRACKING_TABLE} (id SERIAL PRIMARY KEY, filename TEXT NOT NULL, file_hash TEXT NOT NULL, applied_at TIMESTAMPTZ DEFAULT now());\"" 2>/dev/null || true
+    
+    # Calcola hash del file
+    local FILE_HASH
+    FILE_HASH=$(sha256sum "${UPDATE_FILE}" | awk '{print $1}')
+    
+    # Verifica se questo exact content è già stato applicato
+    local ALREADY
+    ALREADY=$(su -s /bin/bash postgres -c "psql -d ${DB_NAME} -tAc \"SELECT 1 FROM ${TRACKING_TABLE} WHERE filename = 'update_db.sql' AND file_hash = '${FILE_HASH}'\"" 2>/dev/null | tr -d '[:space:]')
+    
+    if [ "${ALREADY}" = "1" ]; then
+        log "update_db.sql già applicato (hash ${FILE_HASH:0:12}...) — salto"
+    else
+        log "Esecuzione update_db.sql (hash ${FILE_HASH:0:12}...)..."
+        if su -s /bin/bash postgres -c "psql -d ${DB_NAME} -v ON_ERROR_STOP=1 -f ${UPDATE_FILE}"; then
+            su -s /bin/bash postgres -c "psql -d ${DB_NAME} -c \"INSERT INTO ${TRACKING_TABLE} (filename, file_hash) VALUES ('update_db.sql', '${FILE_HASH}');\"" 2>/dev/null
+            log "update_db.sql applicato con successo"
+        else
+            log "ERROR: update_db.sql fallito — il DB potrebbe essere in stato inconsistente"
+        fi
+    fi
+    
+    # Ferma PG (supervisord lo riavvierà)
+    su -s /bin/bash postgres -c "/usr/lib/postgresql/17/bin/pg_ctl -D /var/lib/postgresql/17/main stop" 2>/dev/null || true
+}
+
+# ---------------------------------------------------------------------------
 # 5. Configura Apache: DocumentRoot → /var/www/html/public
 # ---------------------------------------------------------------------------
 setup_apache() {
@@ -260,12 +306,32 @@ setup_apache() {
     if ! grep -q '^Listen 81' /etc/apache2/ports.conf 2>/dev/null; then
         echo 'Listen 81' >> /etc/apache2/ports.conf
     fi
+
+    # Configura mod_remoteip per fidarsi del reverse proxy host (Docker gateway).
+    # Il reverse proxy host (mod_proxy) inoltra le richieste al container sulla
+    # rete dsc-net, aggiungendo X-Forwarded-For con l'IP reale del client.
+    # Senza mod_remoteip, REMOTE_ADDR e' sempre 172.18.0.1 (Docker gateway),
+    # rendendo inutilizzabili brute-force protection, IP logging, ecc.
+    # RemoteIPTrustedProxy dice ad Apache di fidarsi dell'header X-Forwarded-For
+    # solo quando la richiesta proviene da questi IP (il gateway Docker).
+    # RemoteIPHeader e' messo nel vhost :80 (pubblico) e NON nel :81 (bot API),
+    # per evitare spoofing sull'API bot interna.
+    if ! grep -q 'RemoteIPTrustedProxy' /etc/apache2/conf-available/remoteip.conf 2>/dev/null; then
+        cat > /etc/apache2/conf-available/remoteip.conf <<'RIPCONF'
+# Trust X-Forwarded-For from the Docker gateway (host reverse proxy)
+RemoteIPTrustedProxy 172.18.0.0/16
+RIPCONF
+        a2enconf remoteip
+    fi
     
     # Sostituisci il vhost default con DocumentRoot corretto + vhost :81 per le API bot
     cat > /etc/apache2/sites-available/000-default.conf <<'EOF'
 # Vhost pubblico (porta 80) — raggiungibile via reverse proxy host:443
+# mod_remoteip riscrive REMOTE_ADDR dall'header X-Forwarded-For inviato dal
+# reverse proxy host, ripristinando l'IP reale del client.
 <VirtualHost *:80>
     DocumentRoot /var/www/html/public
+    RemoteIPHeader X-Forwarded-For
     <Directory /var/www/html>
         AllowOverride All
         Require all granted
@@ -281,6 +347,9 @@ setup_apache() {
 
 # Vhost API bot (porta 81) — raggiungibile solo dalla rete interna dsc-net
 # (dal container dsc-bot). NON esposto sull'host (nessun ports: mapping nel compose).
+# Il bot non passa dal reverse proxy host, quindi X-Forwarded-For non e' presente:
+# REMOTE_ADDR resta l'IP reale del container dsc-bot su dsc-net.
+# RemoteIPHeader NON e' attivato qui (solo nel vhost :80) per evitare spoofing.
 <VirtualHost *:81>
     DocumentRoot /var/www/html/public
     <Directory /var/www/html>
@@ -329,9 +398,13 @@ setup_timezone() {
         echo "Europe/Rome" > /etc/timezone
     fi
 
-    # PHP: set date.timezone in all php.ini versions
+    # PHP: set date.timezone + variables_order = EGPCS in all php.ini versions
+    # variables_order = EGPCS ensures $_ENV is populated from the process
+    # environment (Debian default GPCS omits E), which is required for
+    # Dotenv\Dotenv::createImmutable() to work correctly with container env vars.
     for ini in $(find /etc/php -name php.ini -type f 2>/dev/null); do
         sed -i "s|;*date\.timezone.*|date.timezone = ${tz}|" "$ini"
+        sed -i 's/variables_order[[:space:]]*=[[:space:]]*"\?GPCS"\?/variables_order = EGPCS/' "$ini"
     done
 
     # PostgreSQL: set timezone in postgresql.conf
@@ -355,6 +428,7 @@ clone_or_pull_repo
 run_composer
 write_env_file
 setup_database
+run_db_update      # apply schema updates if update_db.sql exists
 setup_apache
 setup_cron
 

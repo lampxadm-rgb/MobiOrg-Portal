@@ -21,8 +21,7 @@ services:
       # --- Repo GitHub (per git clone/pull del codice html/) ---
       DSC_REPO_URL: ${DSC_REPO_URL}
       DSC_REPO_BRANCH: ${DSC_REPO_BRANCH}
-      # --- Migration dir (se diversa da /var/www/html/migration) ---
-      MIGRATION_DIR: ${MIGRATION_DIR:-/var/www/migration}
+      # --- DB locale al container ---
       # --- DB locale al container ---
       DB_NAME: {DB_NAME}
       DB_USER: {DB_USER}
@@ -55,8 +54,6 @@ services:
       - dsc-{SLUG}-pg:/var/lib/postgresql/17/main
       # Chiave SSH per repo privato (montata read-only dal portal)
       - {SSH_KEY_PATH}:/etc/ssh/github_key:ro
-      # Migration SQL (montata read-only dal portal host)
-      - {MIGRATION_HOST_DIR}:/var/www/migration:ro
     # Nessuna porta esposta sull'host — l'Apache host fa da reverse proxy
     # via vhost (ProxyPass verso l'IP del container sulla rete dsc-net)
 

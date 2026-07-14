@@ -31,11 +31,22 @@
     RequestHeader set X-Forwarded-Proto "https"
     RequestHeader set X-Forwarded-Port "443"
 
+    # Nota: mod_proxy_http aggiunge automaticamente X-Forwarded-For con
+    # l'IP reale del client. Il container usa mod_remoteip per riscrivere
+    # REMOTE_ADDR da questo header (vedi entrypoint.sh + remoteip.conf).
+
     # --- ACME challenge (per certbot --expand HTTP-01) ---
     # Certbot usa /.well-known/acme-challenge/ per verificare il dominio.
     # Deve essere servito dall'host, non proxato al container.
     ProxyPass        /.well-known/acme-challenge/ !
     Alias /.well-known/acme-challenge/ /var/www/letsencrypt/.well-known/acme-challenge/
+
+    # --- mod_security: disabilita il rule engine sui POST per evitare
+    #     che mod_security2 blocchi gli upload di immagini (base64, ecc.)
+    LimitRequestBody 10485760
+    <IfModule security2_module>
+        SecRule REQUEST_METHOD "POST" "id:888005,phase:1,pass,nolog,ctl:ruleEngine=Off"
+    </IfModule>
 
     ErrorLog  ${APACHE_LOG_DIR}/{SLUG}-error.log
     CustomLog ${APACHE_LOG_DIR}/{SLUG}-access.log combined

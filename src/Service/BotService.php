@@ -280,7 +280,10 @@ class BotService
         $exitCode = (int)proc_close($proc);
         $output = $stdout . $stderr;
 
-        error_log('[BotService] cmd: ' . $cmd . ' exit=' . $exitCode . ' out=' . substr($output, 0, 500));
+        // Log to a dedicated file (type 3) instead of Apache's error_log,
+        // so successful commands don't appear in /var/log/apache2/*_error.log
+        $logLine = sprintf('[%s] [BotService] exit=%d cmd=%s out=%s', date('Y-m-d H:i:s'), $exitCode, $cmd, substr($output, 0, 500));
+        @error_log($logLine . "\n", 3, '/var/log/dsc-portal-bot.log');
 
         return [
             'success'   => $exitCode === 0,

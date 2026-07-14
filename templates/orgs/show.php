@@ -150,6 +150,89 @@ if ($isPortalAdmin) {
             </div>
         </div>
 
+        <?php if ($isPortalAdmin && $prov === 'active'): ?>
+            <!-- Container Logs (HTMX lazy load) -->
+            <div class="card mb-4">
+                <div class="card-header">
+                    <h5 class="mb-0">
+                        <i class="bi bi-terminal"></i>
+                        <?= htmlspecialchars(trans('org.logs_title')) ?>
+                    </h5>
+                </div>
+                <div class="card-body p-0">
+                    <!-- Log type tabs + line count -->
+                    <div class="d-flex justify-content-between align-items-center px-3 pt-3 flex-wrap gap-2">
+                        <div class="btn-group btn-group-sm" id="log-type-group">
+                            <button type="button" class="btn btn-outline-secondary active"
+                                data-type="docker"
+                                hx-get="/org/<?= (int)$org['id'] ?>/logs?type=docker&lines=100"
+                                hx-target="#org-logs" hx-swap="innerHTML">
+                                Docker
+                            </button>
+                            <button type="button" class="btn btn-outline-secondary"
+                                data-type="error"
+                                hx-get="/org/<?= (int)$org['id'] ?>/logs?type=error&lines=100"
+                                hx-target="#org-logs" hx-swap="innerHTML">
+                                Apache Error
+                            </button>
+                            <button type="button" class="btn btn-outline-secondary"
+                                data-type="access"
+                                hx-get="/org/<?= (int)$org['id'] ?>/logs?type=access&lines=100"
+                                hx-target="#org-logs" hx-swap="innerHTML">
+                                Apache Access
+                            </button>
+                        </div>
+                        <div class="btn-group btn-group-sm" id="log-lines-group">
+                            <button type="button" class="btn btn-outline-secondary" data-lines="50">50</button>
+                            <button type="button" class="btn btn-outline-secondary active" data-lines="100">100</button>
+                            <button type="button" class="btn btn-outline-secondary" data-lines="500">500</button>
+                        </div>
+                    </div>
+                    <!-- Log output -->
+                    <div id="org-logs" class="pt-0"
+                        hx-get="/org/<?= (int)$org['id'] ?>/logs?type=docker&lines=100"
+                        hx-trigger="load"
+                        hx-swap="innerHTML">
+                        <div class="text-center py-4">
+                            <div class="spinner-grow spinner-grow-sm text-primary" role="status"></div>
+                            <p class="text-muted small mt-2"><?= htmlspecialchars(trans('common.loading')) ?></p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            <script>
+            (function() {
+                var currentType = 'docker';
+                var currentLines = 100;
+                var orgId = <?= (int)$org['id'] ?>;
+
+                function reloadLogs() {
+                    var url = '/org/' + orgId + '/logs?type=' + currentType + '&lines=' + currentLines;
+                    htmx.ajax('GET', url, { target: '#org-logs', swap: 'innerHTML' });
+                }
+
+                // Log type buttons — update currentType and let HTMX handle the request
+                document.querySelectorAll('#log-type-group button').forEach(function(btn) {
+                    btn.addEventListener('click', function() {
+                        document.querySelectorAll('#log-type-group button').forEach(function(b) { b.classList.remove('active'); });
+                        this.classList.add('active');
+                        currentType = this.dataset.type;
+                    });
+                });
+
+                // Line count buttons — reload with the current type + new line count
+                document.querySelectorAll('#log-lines-group button').forEach(function(btn) {
+                    btn.addEventListener('click', function() {
+                        document.querySelectorAll('#log-lines-group button').forEach(function(b) { b.classList.remove('active'); });
+                        this.classList.add('active');
+                        currentLines = parseInt(this.dataset.lines);
+                        reloadLogs();
+                    });
+                });
+            })();
+            </script>
+        <?php endif; ?>
+
         <!-- Bot invite link -->
         <?php if ($botInviteUrl !== null): ?>
             <div class="card mb-4">
@@ -258,6 +341,24 @@ if ($isPortalAdmin) {
                         </form>
                     <?php endif; ?>
                     <?php if ($prov === 'active'): ?>
+                        <!-- Restart Container (lighter than reprovision: git pull + .env + composer, no recreate) -->
+                        <form method="POST" action="/org/<?= (int)$org['id'] ?>/restart"
+                            onsubmit="return confirm('<?= htmlspecialchars(trans('org.restart_confirm')) ?>')">
+                            <?= csrf_field() ?>
+                            <button type="submit" class="btn btn-outline-warning w-100">
+                                <i class="bi bi-arrow-clockwise"></i>
+                                <?= htmlspecialchars(trans('org.restart')) ?>
+                            </button>
+                        </form>
+                        <!-- Rebuild Image (rebuilds Docker image + recreates container; volumes preserved) -->
+                        <form method="POST" action="/org/<?= (int)$org['id'] ?>/rebuild"
+                            onsubmit="return confirm('<?= htmlspecialchars(trans('org.rebuild_confirm')) ?>')">
+                            <?= csrf_field() ?>
+                            <button type="submit" class="btn btn-outline-danger w-100">
+                                <i class="bi bi-hammer"></i>
+                                <?= htmlspecialchars(trans('org.rebuild')) ?>
+                            </button>
+                        </form>
                         <form method="POST" action="/org/<?= (int)$org['id'] ?>/deprovision"
                             onsubmit="return confirm('<?= htmlspecialchars(trans('org.provisioning.confirm_deprovision')) ?>')">
                             <?= csrf_field() ?>

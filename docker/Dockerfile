@@ -43,12 +43,23 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # ---------------------------------------------------------------------------
+# 1b) PHP: variables_order = EGPCS (include Environment in $_ENV)
+#      Debian default is GPCS (no E), which breaks Dotenv\Dotenv::createImmutable()
+#      because $_ENV is never populated from the process environment, so code
+#      accessing $_ENV['DISCORD_BOT_HOST'], $_ENV['DB_NAME'], etc. gets null.
+#      EGPCS is the PHP-recommended value.
+# ---------------------------------------------------------------------------
+RUN for ini in $(find /etc/php -name php.ini -type f); do \
+        sed -i 's/variables_order[[:space:]]*=[[:space:]]*"\?GPCS"\?/variables_order = EGPCS/' "$ini"; \
+    done
+
+# ---------------------------------------------------------------------------
 # 2) Configurazione Apache
 #    - abilita mod_rewrite (necessario per il .htaccess di html/)
 #    - ServerName default (evita warning)
 #    - espone la porta 80 (sito pubblico) e 81 (API bot, rete interna dsc-net)
 # ---------------------------------------------------------------------------
-RUN a2enmod rewrite proxy proxy_http ssl headers \
+RUN a2enmod rewrite proxy proxy_http ssl headers remoteip \
     && echo "ServerName localhost" >> /etc/apache2/apache2.conf
 
 EXPOSE 80 81
@@ -91,11 +102,26 @@ COPY entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod +x /usr/local/bin/entrypoint.sh
 
 # ---------------------------------------------------------------------------
-# 8) Script di init DB (eseguito dall'entrypoint)
-#    Esegue i file setup_*.sql in ordine per creare lo schema base
+# 8) Script di init DB (eseguito dall'entrypoint) + schema SQL
+#    setup_db.sql contiene lo schema completo del DB (generato da dump_schema.sql
+#    ripulito tramite generate_setup_db.sh). Sostituisce la vecchia cartella
+#    migration/ che non era completa.
 # ---------------------------------------------------------------------------
 COPY init-db.sh /usr/local/bin/init-db.sh
 RUN chmod +x /usr/local/bin/init-db.sh
+COPY setup_db.sql /usr/local/share/setup_db.sql
+
+# ---------------------------------------------------------------------------
+# 8b) File di update DB opzionale (per aggiornamenti schema su DB esistenti)
+#     Se presente e non vuoto, l'entrypoint lo esegue al riavvio del container.
+#     Tracking via hash nella tabella _applied_db_updates — se il contenuto
+#     cambia (nuovo file), l'update viene ri-eseguito. Se il file è un
+#     placeholder vuoto/commenti-only, l'entrypoint salta silenziosamente.
+#     Per applicare una migrazione: copia il SQL in portal/docker/update_db.sql,
+#     ricostruisci l'immagine (docker build -t dsc-instance:base portal/docker/),
+#     poi riavvia il container (docker restart dsc-{slug}).
+# ---------------------------------------------------------------------------
+COPY update_db.sql /usr/local/share/update_db.sql
 
 # ---------------------------------------------------------------------------
 # 9) Cron jobs DSC (event_notification + wipe_check)
