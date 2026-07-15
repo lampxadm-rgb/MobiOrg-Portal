@@ -130,7 +130,8 @@ COPY update_db.sql /usr/local/share/update_db.sql
 COPY dsc-cron /etc/cron.d/dsc-cron
 RUN chmod 0644 /etc/cron.d/dsc-cron && \
     echo "" >> /etc/cron.d/dsc-cron && \
-    crontab /etc/cron.d/dsc-cron
+    mkdir -p /var/log/cron && \
+    chown www-data:www-data /var/log/cron
 
 # ---------------------------------------------------------------------------
 # 10) Healthcheck (verifica che Apache risponda)

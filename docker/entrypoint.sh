@@ -373,11 +373,16 @@ EOF
 # 6. Aggiorna i path del cron per i job DSC
 # ---------------------------------------------------------------------------
 setup_cron() {
+    mkdir -p /var/log/cron
+    chown www-data:www-data /var/log/cron 2>/dev/null
     if [ -f /etc/cron.d/dsc-cron ]; then
         # Sostituisci i placeholder con i path reali
         sed -i "s|__HTML_DIR__|${HTML_DIR}|g" /etc/cron.d/dsc-cron
         chmod 0644 /etc/cron.d/dsc-cron
-        crontab /etc/cron.d/dsc-cron
+        # Non usare `crontab` qui: il file in /etc/cron.d/ è già letto
+        # nativamente dal daemon cron in formato system crontab (7 campi).
+        # `crontab` lo caricarebbe nel crontab personale di root (6 campi)
+        # interpretando la colonna user come comando -> job fallisce.
     fi
 }
 

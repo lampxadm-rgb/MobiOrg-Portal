@@ -300,7 +300,7 @@ if ($isPortalAdmin) {
                             <?= csrf_field() ?>
                             <button type="submit" class="btn btn-outline-warning w-100">
                                 <i class="bi bi-pause-circle"></i>
-                                <?= htmlspecialchars(trans('org.status.suspended')) ?>
+                                <?= htmlspecialchars(trans('org.status.suspend')) ?>
                             </button>
                         </form>
                     <?php endif; ?>
@@ -309,7 +309,7 @@ if ($isPortalAdmin) {
                             <?= csrf_field() ?>
                             <button type="submit" class="btn btn-outline-success w-100">
                                 <i class="bi bi-play-circle"></i>
-                                <?= htmlspecialchars(trans('org.status.active')) ?>
+                                <?= htmlspecialchars(trans('org.status.activate')) ?>
                             </button>
                         </form>
                     <?php endif; ?>
