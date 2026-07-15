@@ -241,6 +241,8 @@ class ProvisioningService
         // NOTE: {DSC_REPO_URL} and {DSC_REPO_BRANCH} are NOT in the replacements —
         // the compose template uses ${DSC_REPO_URL} (docker-compose interpolation
         // from the .env file). strtr would corrupt the ${...} syntax.
+        $orgBaseDomain = $slug . '.' . $baseDomain;
+
         $replacements = [
             '{SLUG}'                  => $slug,
             '{DB_NAME}'               => $dbName,
@@ -253,6 +255,7 @@ class ProvisioningService
             '{SSH_KEY_PATH}'          => $sshKeyPath,
             '{DOCKER_NETWORK}'        => $dockerNetwork,
             '{DSC_INSTANCE_IMAGE}'    => $dscImage,
+            '{ORG_BASE_DOMAIN}'       => $orgBaseDomain,
         ];
 
         $compiled = strtr($template, $replacements);
@@ -322,6 +325,7 @@ class ProvisioningService
             'DISCORD_REDIRECT_URI=' . $redirectUri,
             '',
             '# --- Org identity ---',
+            'BASE_DOMAIN=' . $slug . '.' . $baseDomain,
             'BOT_SECRET=' . $botSecret,
             'DISCORD_GUILD_ID=' . $guildId,
             '',
@@ -474,8 +478,8 @@ class ProvisioningService
 echo "running" > "{$statusFile}"
 echo "=== Rebuild started at \$(date) ===" > "{$logFile}"
 echo "" >> "{$logFile}"
-echo "--- Step 1: docker build (DOCKER_BUILDKIT=0) ---" >> "{$logFile}"
-sudo env DOCKER_BUILDKIT=0 docker build -t dsc-instance:base {$dockerDir} >> "{$logFile}" 2>&1
+echo "--- Step 1: docker build (DOCKER_BUILDKIT=1) ---" >> "{$logFile}"
+sudo env DOCKER_BUILDKIT=1 docker build -t dsc-instance:base {$dockerDir} >> "{$logFile}" 2>&1
 BUILD_EXIT=\$?
 echo "" >> "{$logFile}"
 echo "--- Step 2: docker compose up --force-recreate ---" >> "{$logFile}"

@@ -48,6 +48,20 @@ declare(strict_types=1);
                         <?php endif; ?>
                     </div>
 
+                    <!-- Registration token (required) -->
+                    <div class="mb-3">
+                        <label for="registration_token" class="form-label">
+                            <?= htmlspecialchars(trans('tokens.token_label')) ?>
+                        </label>
+                        <input type="text" class="form-control" id="registration_token"
+                            name="registration_token"
+                            placeholder="<?= htmlspecialchars(trans('tokens.token_placeholder')) ?>"
+                            pattern="[a-fA-F0-9]{64}"
+                            title="<?= htmlspecialchars(trans('tokens.help')) ?>"
+                            required>
+                        <div class="form-text"><?= htmlspecialchars(trans('tokens.help')) ?></div>
+                    </div>
+
                     <div class="mb-3">
                         <label for="slug" class="form-label">
                             <?= htmlspecialchars(trans('org.field.slug')) ?>

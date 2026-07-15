@@ -14,6 +14,9 @@ require_once __DIR__ . '/../src/Core/helpers.php';
 
 load_env(__DIR__ . '/../.env');
 
+// Set PHP timezone to match the portal .env (must match PostgreSQL session timezone)
+date_default_timezone_set($_ENV['APP_TIMEZONE'] ?? 'Europe/Rome');
+
 use App\Service\SsoService;
 
 $ssoService = new SsoService();

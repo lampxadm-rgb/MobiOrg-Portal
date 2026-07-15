@@ -129,6 +129,12 @@ $currentLocale = \App\Core\Translator::getLocale();
                         </li>
                         <?php if ($portalAdmin !== null): ?>
                             <li class="nav-item">
+                                <a class="nav-link" href="/admin/tokens">
+                                    <i class="bi bi-key"></i>
+                                    <?= htmlspecialchars(trans('tokens.title')) ?>
+                                </a>
+                            </li>
+                            <li class="nav-item">
                                 <a class="nav-link" href="/bot">
                                     <i class="bi bi-robot"></i>
                                     <?= htmlspecialchars(trans('bot.title')) ?>

@@ -1505,3 +1505,38 @@ ALTER TABLE ONLY public.users_vehicles
 ALTER TABLE ONLY public.users_vehicles
     ADD CONSTRAINT users_vehicles_vehicle_fkey FOREIGN KEY (vehicle) REFERENCES public.vehicles(id) ON UPDATE CASCADE ON DELETE CASCADE;
 
+-- ---------------------------------------------------------------------------
+-- Least-privilege permission model (documentation)
+-- ---------------------------------------------------------------------------
+-- This file is executed as the `postgres` superuser. All tables, sequences,
+-- and functions created above are therefore owned by `postgres`.
+--
+-- The application user (dsc_{slug}) does NOT exist when this script runs;
+-- it is created later by entrypoint.sh::setup_database(). The actual GRANT
+-- statements are applied by:
+--   - init-db.sh           (on first boot, after setup_db.sql)
+--   - entrypoint.sh::apply_least_privilege_grants()  (on every boot)
+--
+-- Privileges granted to the app user:
+--   GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public
+--       → DML only (no CREATE, ALTER, DROP, TRUNCATE on all tables)
+--   GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public
+--       → INSERT into SERIAL/IDENTITY columns (no nextval/currval/setval)
+--   GRANT TRUNCATE ON TABLE <14 wipe tables>
+--       → WipeService.php TRUNCATE ... RESTART IDENTITY CASCADE
+--   GRANT USAGE ON SCHEMA public (no CREATE)
+--   ALTER DEFAULT PRIVILEGES FOR ROLE postgres GRANT ... ON TABLES/SEQUENCES
+--       → future objects created by update_db.sql (run as postgres) inherit DML
+--
+-- For TRUNCATE ... RESTART IDENTITY, only the sequence owner can reset it.
+-- Since sequences are owned by postgres (created by this script), a DO block
+-- in init-db.sh/entrypoint.sh transfers ownership of the sequences belonging
+-- to the 14 wipe tables to the app user (table ownership stays with postgres).
+--
+-- The 14 wipe tables (see WipeService.php):
+--   bank_transactions, operations, asset_logs, user_credits,
+--   discord_event_assignments, discord_event_signups, discord_event_squad_members,
+--   discord_event_squads, discord_events, notifications, system_logs,
+--   user_sessions, login_security, assets
+-- ---------------------------------------------------------------------------
+

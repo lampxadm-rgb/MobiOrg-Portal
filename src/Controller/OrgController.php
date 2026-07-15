@@ -8,6 +8,7 @@ use App\Core\Controller;
 use App\Service\DiscordOAuthService;
 use App\Service\OrgService;
 use App\Service\ProvisioningService;
+use App\Service\RegistrationTokenService;
 
 /**
  * Org Controller — Organization management.
@@ -25,11 +26,20 @@ class OrgController extends Controller
     private OrgService $orgService;
     private DiscordOAuthService $discordOAuth;
     private ?ProvisioningService $provisioningService = null;
+    private ?RegistrationTokenService $tokenService = null;
 
     public function __construct()
     {
         $this->orgService = new OrgService();
         $this->discordOAuth = new DiscordOAuthService();
+    }
+
+    /**
+     * Lazy-load the RegistrationTokenService.
+     */
+    private function tokenService(): RegistrationTokenService
+    {
+        return $this->tokenService ??= new RegistrationTokenService();
     }
 
     /**
@@ -184,6 +194,19 @@ class OrgController extends Controller
             $this->redirect('/org/register');
         }
 
+        // Validate registration token (required — token must match the selected guild)
+        $registrationToken = $this->getPostString('registration_token');
+        if ($registrationToken === '') {
+            $this->addFlash('error', trans('tokens.required'));
+            $this->redirect('/org/register');
+        }
+
+        $tokenRow = $this->tokenService()->validateToken($registrationToken, (int)$guildId);
+        if ($tokenRow === null) {
+            $this->addFlash('error', trans('tokens.invalid_or_expired'));
+            $this->redirect('/org/register');
+        }
+
         $data = [
             'slug'               => $slug,
             'name'               => $guildName,
@@ -195,11 +218,39 @@ class OrgController extends Controller
 
         try {
             $orgId = $this->orgService->registerOrg($data);
+
+            // Consume the token (physically delete it). If this fails due to a
+            // race condition (another request consumed it first), the org is
+            // already created — log a warning but don't fail the registration.
+            $consumed = $this->tokenService()->consumeToken($registrationToken, (int)$guildId);
+            if (!$consumed) {
+                error_log(
+                    'Token consumption failed (race condition?) for org ' . $orgId .
+                    ', guild ' . $guildId
+                );
+            }
+
             $this->addFlash('success', trans('org.created', ['name' => $guildName]));
             $this->redirect('/org/' . $orgId);
         } catch (\Throwable $e) {
             error_log('Org registration failed (discord user): ' . $e->getMessage());
-            $this->addFlash('error', trans('org.errors.register_failed'));
+
+            // Detect unique-constraint violation on discord_guild_id (race condition
+            // between the application-level check and the INSERT). PostgreSQL SQLSTATE
+            // 23505 = unique_violation.
+            $isDuplicateGuild = false;
+            $prev = $e->getPrevious();
+            if ($prev instanceof \PDOException && $prev->getCode() === '23505') {
+                $isDuplicateGuild = true;
+            } elseif ($e->getCode() === '23505') {
+                $isDuplicateGuild = true;
+            }
+
+            if ($isDuplicateGuild) {
+                $this->addFlash('error', trans('org.guild_exists'));
+            } else {
+                $this->addFlash('error', trans('org.errors.register_failed'));
+            }
             $this->redirect('/org/register');
         }
     }

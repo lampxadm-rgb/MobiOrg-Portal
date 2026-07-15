@@ -28,6 +28,7 @@ services:
       DB_PASSWORD: {DB_PASSWORD}
       # --- Identità org ---
       ORG_SLUG: {SLUG}
+      BASE_DOMAIN: {ORG_BASE_DOMAIN}
       ORG_DISCORD_GUILD_ID: {ORG_DISCORD_GUILD_ID}
       BOT_SECRET: {BOT_SECRET}
       ORG_TIMEZONE: {ORG_TIMEZONE}
@@ -53,7 +54,7 @@ services:
       # Volume persistente: dati PostgreSQL (sopravvive al down)
       - dsc-{SLUG}-pg:/var/lib/postgresql/17/main
       # Chiave SSH per repo privato (montata read-only dal portal)
-      - {SSH_KEY_PATH}:/etc/ssh/github_key:ro
+      - "{SSH_KEY_PATH}:/etc/ssh/github_key:ro"
     # Nessuna porta esposta sull'host — l'Apache host fa da reverse proxy
     # via vhost (ProxyPass verso l'IP del container sulla rete dsc-net)
 

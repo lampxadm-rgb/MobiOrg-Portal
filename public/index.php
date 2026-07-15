@@ -18,6 +18,13 @@ require_once __DIR__ . '/../src/Core/helpers.php';
 // --- Environment ---
 load_env(__DIR__ . '/../.env');
 
+// --- Timezone (PHP + PostgreSQL must use the same timezone) ---
+// Set PHP's default timezone from APP_TIMEZONE env var (default: Europe/Rome).
+// This must run before any date/time function and before Database connects
+// (the Database singleton sets the PG session timezone to match).
+$appTimezone = $_ENV['APP_TIMEZONE'] ?? 'Europe/Rome';
+date_default_timezone_set($appTimezone);
+
 // Error reporting
 if (($_ENV['APP_ENV'] ?? 'production') === 'development') {
     ini_set('display_errors', '1');
@@ -76,6 +83,16 @@ $container->singleton(\App\Controller\Api\RegistryController::class, function ($
     return new \App\Controller\Api\RegistryController(
         $c->get(\App\Service\RegistryService::class)
     );
+});
+
+// Register RegistrationTokenService (singleton — token generation/validation)
+$container->singleton(\App\Service\RegistrationTokenService::class, function ($c) {
+    return new \App\Service\RegistrationTokenService();
+});
+
+// Register RegistrationTokenController with RegistrationTokenService injected
+$container->singleton(\App\Controller\RegistrationTokenController::class, function ($c) {
+    return new \App\Controller\RegistrationTokenController();
 });
 
 // Register BotService (singleton — manages the production bot container)
@@ -163,6 +180,10 @@ $routes = [
     'GET /org/register'  => [\App\Controller\OrgController::class, 'register'],
     'POST /org/register' => [\App\Controller\OrgController::class, 'store'],
 
+    // --- REGISTRATION TOKENS (portal admin only) ---
+    'GET /admin/tokens'          => [\App\Controller\RegistrationTokenController::class, 'index'],
+    'POST /admin/tokens/generate'=> [\App\Controller\RegistrationTokenController::class, 'generate'],
+
     // --- BOT MANAGEMENT (portal admin only) ---
     'GET /bot'          => [\App\Controller\BotController::class, 'index'],
     'GET /bot/logs'     => [\App\Controller\BotController::class, 'logs'],
@@ -237,6 +258,11 @@ $dynamicRoutes = [
     // POST /org/{id}/delete
     '#^POST /org/(\d+)/delete$#' => [
         \App\Controller\OrgController::class, 'delete',
+        fn($m) => [(int)$m[1]],
+    ],
+    // POST /admin/tokens/{id}/delete — delete a registration token
+    '#^POST /admin/tokens/(\d+)/delete$#' => [
+        \App\Controller\RegistrationTokenController::class, 'delete',
         fn($m) => [(int)$m[1]],
     ],
 ];

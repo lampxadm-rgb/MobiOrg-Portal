@@ -166,6 +166,8 @@ ORG_DISCORD_GUILD_ID=${ORG_DISCORD_GUILD_ID:-}
 PORTAL_URL=${PORTAL_URL:-}
 # ORG_SLUG: this org's slug (used in SSO consume request for org identity binding)
 ORG_SLUG=${ORG_SLUG:-}
+# BASE_DOMAIN: full public domain of this org instance ({slug}.{portal BASE_DOMAIN})
+BASE_DOMAIN=${BASE_DOMAIN:-}
 
 # --- Registry API (portal, reached locally via Docker gateway) ---
 # REGISTRY_URL: local Docker gateway URL for SSO token consume + bot routing
@@ -220,7 +222,9 @@ PGCONF
 
     # Grant
     su -s /bin/bash postgres -c "psql -c \"ALTER DATABASE ${DB_NAME} OWNER TO ${DB_USER};\""
-    su -s /bin/bash postgres -c "psql -d ${DB_NAME} -c \"GRANT ALL ON SCHEMA public TO ${DB_USER};\""
+    # USAGE only (no CREATE): l'app non fa DDL a runtime. I grant DML/sequenze
+    # sono applicati da apply_least_privilege_grants() dopo init-db.sh.
+    su -s /bin/bash postgres -c "psql -d ${DB_NAME} -c \"GRANT USAGE ON SCHEMA public TO ${DB_USER};\""
 
     # Esegue setup_db.sql se il DB è vuoto (0 tabelle = nuovo)
     TABLE_COUNT=$(su -s /bin/bash postgres -c "psql -d ${DB_NAME} -tAc \"SELECT count(*) FROM information_schema.tables WHERE table_schema='public'\"" 2>/dev/null | tr -d '[:space:]')
@@ -240,6 +244,65 @@ PGCONF
     fi
 
     # Ferma PG temporaneo (supervisord lo riavvierà)
+    su -s /bin/bash postgres -c "/usr/lib/postgresql/17/bin/pg_ctl -D /var/lib/postgresql/17/main stop" 2>/dev/null || true
+}
+
+# ---------------------------------------------------------------------------
+# 4a. Re-applica i least-privilege grants ad ogni boot
+# ---------------------------------------------------------------------------
+# Deve girare DOPO setup_database/init-db (che crea le tabelle) e DOPO
+# run_db_update (che può creare nuove tabelle). Idempotente: GRANT/REVOKE
+# e ALTER SEQUENCE OWNER sono no-op se già nello stato desiderato.
+# ---------------------------------------------------------------------------
+apply_least_privilege_grants() {
+    log "Re-applicazione least-privilege grants a ${DB_USER}..."
+
+    # Avvia PG temporaneamente (setup_database/run_db_update lo hanno fermato)
+    su -s /bin/bash postgres -c "/usr/lib/postgresql/17/bin/pg_ctl -D /var/lib/postgresql/17/main -l /tmp/pg-grants.log -o '-c config_file=/etc/postgresql/17/main/postgresql.conf' start" 2>&1 || true
+    sleep 3
+
+    # Tabelle truncate da WipeService.php
+    local WIPE_TABLES="bank_transactions, operations, asset_logs, user_credits, discord_event_assignments, discord_event_signups, discord_event_squad_members, discord_event_squads, discord_events, notifications, system_logs, user_sessions, login_security, assets"
+
+    su -s /bin/bash postgres -c "psql -d ${DB_NAME}" <<EOF
+-- DML su tutte le tabelle (incluso quelle nuove da update_db.sql)
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ${DB_USER};
+
+-- Sequenze: USAGE + SELECT
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO ${DB_USER};
+
+-- TRUNCATE solo sulle 14 tabelle wipe
+GRANT TRUNCATE ON TABLE ${WIPE_TABLES} TO ${DB_USER};
+
+-- Default privileges: future tabelle/sequenze create da postgres
+ALTER DEFAULT PRIVILEGES FOR ROLE postgres GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO ${DB_USER};
+ALTER DEFAULT PRIVILEGES FOR ROLE postgres GRANT USAGE, SELECT ON SEQUENCES TO ${DB_USER};
+
+-- Reset privilegi schema: USAGE only (no CREATE)
+REVOKE ALL ON SCHEMA public FROM ${DB_USER};
+GRANT USAGE ON SCHEMA public TO ${DB_USER};
+
+-- Trasferisci ownership sequenze delle 14 tabelle wipe (per RESTART IDENTITY)
+DO \$\$
+DECLARE r RECORD;
+BEGIN
+  FOR r IN
+    SELECT seq.oid::regclass AS seq_name
+    FROM pg_sequences seq
+    JOIN pg_depend d ON d.objid = seq.oid AND d.deptype = 'a'
+    JOIN pg_class t ON t.oid = d.refobjid
+    WHERE t.relname IN ('bank_transactions','operations','asset_logs','user_credits',
+      'discord_event_assignments','discord_event_signups','discord_event_squad_members',
+      'discord_event_squads','discord_events','notifications','system_logs','user_sessions',
+      'login_security','assets')
+      AND t.relkind = 'r'
+  LOOP
+    EXECUTE format('ALTER SEQUENCE %s OWNER TO ${DB_USER}', r.seq_name);
+  END LOOP;
+END \$\$;
+EOF
+
+    # Ferma PG (supervisord lo riavvierà)
     su -s /bin/bash postgres -c "/usr/lib/postgresql/17/bin/pg_ctl -D /var/lib/postgresql/17/main stop" 2>/dev/null || true
 }
 
@@ -434,6 +497,7 @@ run_composer
 write_env_file
 setup_database
 run_db_update      # apply schema updates if update_db.sql exists
+apply_least_privilege_grants  # re-apply DML/TRUNCATE grants (idempotent)
 setup_apache
 setup_cron
 
