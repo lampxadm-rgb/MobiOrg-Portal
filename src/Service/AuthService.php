@@ -287,6 +287,78 @@ class AuthService
     }
 
     /**
+     * Update the current admin's password.
+     * Requires the current password to be verified first.
+     *
+     * @param int    $adminId          Admin ID
+     * @param string $currentPassword  Plaintext current password (for verification)
+     * @param string $newPassword      Plaintext new password
+     * @return bool True on success, false if current password doesn't match
+     */
+    public function updatePassword(int $adminId, string $currentPassword, string $newPassword): bool
+    {
+        $pdo = $this->db()->getConnection();
+
+        $stmt = $pdo->prepare('SELECT password_hash FROM portal_admins WHERE id = :id');
+        $stmt->execute([':id' => $adminId]);
+        $hash = $stmt->fetchColumn();
+
+        if ($hash === false || !$this->verifyPassword($currentPassword, $hash)) {
+            return false;
+        }
+
+        $newHash = password_hash($newPassword, PASSWORD_DEFAULT);
+        $stmt = $pdo->prepare('UPDATE portal_admins SET password_hash = :hash WHERE id = :id');
+        $stmt->execute([':hash' => $newHash, ':id' => $adminId]);
+
+        return true;
+    }
+
+    /**
+     * Update the current admin's username.
+     * Checks for uniqueness (case-insensitive) before updating.
+     * Also updates the session data.
+     *
+     * @param int    $adminId     Admin ID
+     * @param string $newUsername New username
+     * @return bool True on success
+     * @throws \RuntimeException if username is taken by another admin or invalid
+     */
+    public function updateUsername(int $adminId, string $newUsername): bool
+    {
+        $newUsername = trim($newUsername);
+
+        if (mb_strlen($newUsername) < 3 || mb_strlen($newUsername) > 50
+            || !preg_match('/^[A-Za-z0-9_]+$/', $newUsername)
+        ) {
+            throw new \RuntimeException(trans('auth.username_invalid'));
+        }
+
+        $pdo = $this->db()->getConnection();
+
+        $stmt = $pdo->prepare(
+            'SELECT id FROM portal_admins WHERE LOWER(username) = LOWER(:username) AND id != :id'
+        );
+        $stmt->execute([':username' => $newUsername, ':id' => $adminId]);
+        if ($stmt->fetch() !== false) {
+            throw new \RuntimeException(trans('auth.username_taken'));
+        }
+
+        $oldUsername = $_SESSION['portal_admin']['username'] ?? '';
+        $oldDisplayName = $_SESSION['portal_admin']['display_name'] ?? null;
+
+        $stmt = $pdo->prepare('UPDATE portal_admins SET username = :username WHERE id = :id');
+        $stmt->execute([':username' => $newUsername, ':id' => $adminId]);
+
+        $_SESSION['portal_admin']['username'] = $newUsername;
+        if ($oldDisplayName === null || $oldDisplayName === $oldUsername) {
+            $_SESSION['portal_admin']['display_name'] = $newUsername;
+        }
+
+        return true;
+    }
+
+    /**
      * Require authentication — redirect to /login if not authenticated.
      * Defense-in-depth: the router already enforces this via requireAuthOrRedirect().
      */

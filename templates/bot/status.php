@@ -101,28 +101,35 @@ if (!$running) {
 
         <!-- Logs (HTMX lazy load) -->
         <div class="card mb-4">
-            <div class="card-header d-flex justify-content-between align-items-center">
+            <div class="card-header">
                 <h5 class="mb-0">
                     <i class="bi bi-terminal"></i>
                     <?= htmlspecialchars(trans('bot.logs_title')) ?>
                 </h5>
-                <div class="btn-group btn-group-sm">
-                    <a href="/bot/logs?lines=50" class="btn btn-outline-secondary"
-                        hx-get="/bot/logs?lines=50" hx-target="#bot-logs" hx-swap="innerHTML">
-                        50
-                    </a>
-                    <a href="/bot/logs?lines=100" class="btn btn-outline-secondary active"
-                        hx-get="/bot/logs?lines=100" hx-target="#bot-logs" hx-swap="innerHTML">
-                        100
-                    </a>
-                    <a href="/bot/logs?lines=500" class="btn btn-outline-secondary"
-                        hx-get="/bot/logs?lines=500" hx-target="#bot-logs" hx-swap="innerHTML">
-                        500
-                    </a>
-                </div>
             </div>
             <div class="card-body p-0">
-                <div id="bot-logs">
+                <!-- Log type tabs + line count -->
+                <div class="d-flex justify-content-between align-items-center px-3 pt-3 flex-wrap gap-2">
+                    <div class="btn-group btn-group-sm" id="bot-log-type-group">
+                        <button type="button" class="btn btn-outline-secondary active"
+                            data-type="docker"
+                            hx-get="/bot/logs?type=docker&lines=100"
+                            hx-target="#bot-logs" hx-swap="innerHTML">Docker</button>
+                        <button type="button" class="btn btn-outline-secondary"
+                            data-type="rebuild"
+                            hx-get="/bot/logs?type=rebuild&lines=100"
+                            hx-target="#bot-logs" hx-swap="innerHTML">Rebuild</button>
+                    </div>
+                    <div class="btn-group btn-group-sm" id="bot-log-lines-group">
+                        <button type="button" class="btn btn-outline-secondary" data-lines="50">50</button>
+                        <button type="button" class="btn btn-outline-secondary active" data-lines="100">100</button>
+                        <button type="button" class="btn btn-outline-secondary" data-lines="500">500</button>
+                    </div>
+                </div>
+                <div id="bot-logs" class="pt-0"
+                    hx-get="/bot/logs?type=docker&lines=100"
+                    hx-trigger="load"
+                    hx-swap="innerHTML">
                     <div class="text-center py-4">
                         <div class="spinner-grow spinner-grow-sm text-primary" role="status"></div>
                         <p class="text-muted small mt-2"><?= htmlspecialchars(trans('common.loading')) ?></p>
@@ -173,16 +180,27 @@ if (!$running) {
 
                 <hr class="my-2">
 
-                <form method="POST" action="/bot/rebuild"
-                    onsubmit="return confirm('<?= htmlspecialchars(trans('bot.confirm_rebuild')) ?>')">
-                    <?= csrf_field() ?>
-                    <button type="submit" class="btn btn-outline-warning w-100"
-                        onclick="this.disabled=true; this.form.submit();">
-                        <span class="spinner-grow spinner-grow-sm d-none"></span>
-                        <i class="bi bi-hammer"></i>
-                        <?= htmlspecialchars(trans('bot.rebuild')) ?>
-                    </button>
-                </form>
+                <div id="rebuild-button-area">
+                <?php if (($rebuildStatus ?? 'none') === 'running'): ?>
+                    <?php (function() use ($rebuildStatus, $rebuildLog) {
+                        $status = $rebuildStatus;
+                        $log = $rebuildLog ?? '';
+                        require __DIR__ . '/_rebuild_status.php';
+                    })(); ?>
+                <?php else: ?>
+                    <form method="POST" action="/bot/rebuild"
+                        hx-post="/bot/rebuild"
+                        hx-target="#rebuild-button-area"
+                        hx-swap="innerHTML"
+                        onsubmit="return confirm('<?= htmlspecialchars(trans('bot.confirm_rebuild')) ?>')">
+                        <?= csrf_field() ?>
+                        <button type="submit" class="btn btn-outline-warning w-100">
+                            <i class="bi bi-hammer"></i>
+                            <?= htmlspecialchars(trans('bot.rebuild')) ?>
+                        </button>
+                    </form>
+                <?php endif; ?>
+                </div>
             </div>
         </div>
 
@@ -210,10 +228,32 @@ if (!$running) {
 
 <script>
 // Auto-load logs on page load
-document.addEventListener('DOMContentLoaded', function() {
-    var logsDiv = document.getElementById('bot-logs');
-    if (logsDiv && typeof htmx !== 'undefined') {
-        htmx.ajax('GET', '/bot/logs?lines=100', {target: '#bot-logs', swap: 'innerHTML'});
+(function() {
+    var currentType = 'docker';
+    var currentLines = 100;
+
+    function reloadLogs() {
+        var url = '/bot/logs?type=' + currentType + '&lines=' + currentLines;
+        htmx.ajax('GET', url, {target: '#bot-logs', swap: 'innerHTML'});
     }
-});
+
+    // Log type buttons
+    document.querySelectorAll('#bot-log-type-group button').forEach(function(btn) {
+        btn.addEventListener('click', function() {
+            document.querySelectorAll('#bot-log-type-group button').forEach(function(b) { b.classList.remove('active'); });
+            this.classList.add('active');
+            currentType = this.dataset.type;
+        });
+    });
+
+    // Line count buttons
+    document.querySelectorAll('#bot-log-lines-group button').forEach(function(btn) {
+        btn.addEventListener('click', function() {
+            document.querySelectorAll('#bot-log-lines-group button').forEach(function(b) { b.classList.remove('active'); });
+            this.classList.add('active');
+            currentLines = parseInt(this.dataset.lines);
+            reloadLogs();
+        });
+    });
+})();
 </script>

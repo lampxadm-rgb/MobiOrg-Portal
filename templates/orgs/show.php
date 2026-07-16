@@ -114,6 +114,62 @@ if ($isPortalAdmin) {
                             </td>
                         </tr>
                         <tr>
+                            <th class="text-muted">
+                                <i class="bi bi-hammer"></i>
+                                <?= htmlspecialchars(trans('org.field.last_build')) ?>
+                            </th>
+                            <td>
+                                <?php
+                                $lastBuildDisplay = trans('org.not_available');
+                                if (!empty($containerCreatedAt)) {
+                                    try {
+                                        // Docker {{.Created}} is ISO 8601 with nanoseconds
+                                        // and a trailing Z (e.g. 2026-07-13T15:42:19.123456789Z).
+                                        // Strip the fractional seconds to get a parseable RFC 3339 timestamp.
+                                        $normalized = preg_replace('/\.\d+/', '', $containerCreatedAt);
+                                        $dt = new \DateTimeImmutable($normalized);
+                                        $lastBuildDisplay = $dt->format('Y-m-d H:i:s');
+                                    } catch (\Throwable $e) {
+                                        $lastBuildDisplay = (string) $containerCreatedAt;
+                                    }
+                                }
+                                ?>
+                                <?php if (!empty($containerCreatedAt)): ?>
+                                    <?= htmlspecialchars($lastBuildDisplay) ?>
+                                <?php else: ?>
+                                    <span class="text-muted"><?= htmlspecialchars($lastBuildDisplay) ?></span>
+                                <?php endif; ?>
+                            </td>
+                        </tr>
+                        <tr>
+                            <th class="text-muted">
+                                <i class="bi bi-arrow-clockwise"></i>
+                                <?= htmlspecialchars(trans('org.field.last_restart')) ?>
+                            </th>
+                            <td>
+                                <?php
+                                $lastRestartDisplay = trans('org.not_available');
+                                if (!empty($containerStartedAt)) {
+                                    try {
+                                        // Docker {{.State.StartedAt}} is ISO 8601 with nanoseconds
+                                        // and a trailing Z (e.g. 2026-07-13T15:42:19.123456789Z).
+                                        // Strip the fractional seconds to get a parseable RFC 3339 timestamp.
+                                        $normalized = preg_replace('/\.\d+/', '', $containerStartedAt);
+                                        $dt = new \DateTimeImmutable($normalized);
+                                        $lastRestartDisplay = $dt->format('Y-m-d H:i:s');
+                                    } catch (\Throwable $e) {
+                                        $lastRestartDisplay = (string) $containerStartedAt;
+                                    }
+                                }
+                                ?>
+                                <?php if (!empty($containerStartedAt)): ?>
+                                    <?= htmlspecialchars($lastRestartDisplay) ?>
+                                <?php else: ?>
+                                    <span class="text-muted"><?= htmlspecialchars($lastRestartDisplay) ?></span>
+                                <?php endif; ?>
+                            </td>
+                        </tr>
+                        <tr>
                             <th class="text-muted"><?= htmlspecialchars(trans('org.field.db_name')) ?></th>
                             <td><code><?= htmlspecialchars($org['db_name'] ?? '') ?></code></td>
                         </tr>
@@ -180,6 +236,12 @@ if ($isPortalAdmin) {
                                 hx-target="#org-logs" hx-swap="innerHTML">
                                 Apache Access
                             </button>
+                            <button type="button" class="btn btn-outline-secondary"
+                                data-type="rebuild"
+                                hx-get="/org/<?= (int)$org['id'] ?>/logs?type=rebuild&lines=100"
+                                hx-target="#org-logs" hx-swap="innerHTML">
+                                Rebuild
+                            </button>
                         </div>
                         <div class="btn-group btn-group-sm" id="log-lines-group">
                             <button type="button" class="btn btn-outline-secondary" data-lines="50">50</button>
@@ -231,28 +293,9 @@ if ($isPortalAdmin) {
             })();
             </script>
         <?php endif; ?>
-
-        <!-- Bot status (HTMX lazy load — real-time presence) -->
-        <div class="card mb-4">
-            <div class="card-header">
-                <h5 class="mb-0">
-                    <i class="bi bi-robot"></i>
-                    <?= htmlspecialchars(trans('org.bot_status')) ?>
-                </h5>
-            </div>
-            <div class="card-body" id="bot-status-container"
-                hx-get="/org/<?= (int)$org['id'] ?>/bot-status"
-                hx-trigger="load"
-                hx-swap="innerHTML">
-                <div class="text-center py-3">
-                    <div class="spinner-grow spinner-grow-sm text-primary" role="status"></div>
-                    <p class="text-muted small mt-2"><?= htmlspecialchars(trans('common.loading')) ?></p>
-                </div>
-            </div>
-        </div>
     </div>
 
-    <!-- Sidebar: Admins + Actions -->
+    <!-- Sidebar: Admins + Bot Status + Actions -->
     <div class="col-lg-4">
         <!-- Admins list -->
         <div class="card mb-4">
@@ -279,6 +322,25 @@ if ($isPortalAdmin) {
                 <?php else: ?>
                     <p class="text-muted small mb-0">No admins registered.</p>
                 <?php endif; ?>
+            </div>
+        </div>
+
+        <!-- Bot status (HTMX lazy load — real-time presence, per-org guild_id) -->
+        <div class="card mb-4">
+            <div class="card-header">
+                <h5 class="mb-0">
+                    <i class="bi bi-robot"></i>
+                    <?= htmlspecialchars(trans('org.bot_status')) ?>
+                </h5>
+            </div>
+            <div class="card-body" id="bot-status-container"
+                hx-get="/org/<?= (int)$org['id'] ?>/bot-status"
+                hx-trigger="load"
+                hx-swap="innerHTML">
+                <div class="text-center py-3">
+                    <div class="spinner-grow spinner-grow-sm text-primary" role="status"></div>
+                    <p class="text-muted small mt-2"><?= htmlspecialchars(trans('common.loading')) ?></p>
+                </div>
             </div>
         </div>
 
@@ -348,14 +410,28 @@ if ($isPortalAdmin) {
                             </button>
                         </form>
                         <!-- Rebuild Image (rebuilds Docker image + recreates container; volumes preserved) -->
-                        <form method="POST" action="/org/<?= (int)$org['id'] ?>/rebuild"
-                            onsubmit="return confirm('<?= htmlspecialchars(trans('org.rebuild_confirm')) ?>')">
-                            <?= csrf_field() ?>
-                            <button type="submit" class="btn btn-outline-danger w-100">
-                                <i class="bi bi-hammer"></i>
-                                <?= htmlspecialchars(trans('org.rebuild')) ?>
-                            </button>
-                        </form>
+                        <div id="rebuild-button-area">
+                        <?php if (($rebuildStatus ?? 'none') === 'running'): ?>
+                            <?php (function() use ($rebuildStatus, $rebuildLog, $org) {
+                                $status = $rebuildStatus;
+                                $log = $rebuildLog ?? '';
+                                $orgId = (int)$org['id'];
+                                require __DIR__ . '/_rebuild_status.php';
+                            })(); ?>
+                        <?php else: ?>
+                            <form method="POST" action="/org/<?= (int)$org['id'] ?>/rebuild"
+                                hx-post="/org/<?= (int)$org['id'] ?>/rebuild"
+                                hx-target="#rebuild-button-area"
+                                hx-swap="innerHTML"
+                                onsubmit="return confirm('<?= htmlspecialchars(trans('org.rebuild_confirm')) ?>')">
+                                <?= csrf_field() ?>
+                                <button type="submit" class="btn btn-outline-danger w-100">
+                                    <i class="bi bi-hammer"></i>
+                                    <?= htmlspecialchars(trans('org.rebuild')) ?>
+                                </button>
+                            </form>
+                        <?php endif; ?>
+                        </div>
                         <form method="POST" action="/org/<?= (int)$org['id'] ?>/deprovision"
                             onsubmit="return confirm('<?= htmlspecialchars(trans('org.provisioning.confirm_deprovision')) ?>')">
                             <?= csrf_field() ?>

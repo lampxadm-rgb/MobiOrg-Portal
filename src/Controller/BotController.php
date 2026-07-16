@@ -36,11 +36,14 @@ class BotController extends Controller
 
         $status = $this->botService->getStatus();
         $imageExists = $this->botService->imageExists();
+        $rebuildStatus = $this->botService->getRebuildStatus();
 
         $this->render('bot/status', [
-            'pageTitle'    => trans('bot.title'),
-            'status'       => $status,
-            'imageExists'  => $imageExists,
+            'pageTitle'     => trans('bot.title'),
+            'status'        => $status,
+            'imageExists'   => $imageExists,
+            'rebuildStatus' => $rebuildStatus['status'],
+            'rebuildLog'    => $rebuildStatus['log'],
         ]);
     }
 
@@ -111,13 +114,48 @@ class BotController extends Controller
         $result = $this->botService->rebuild();
 
         if ($result['success']) {
-            $this->addFlash('success', trans('bot.rebuilt'));
+            if ($this->isHtmx()) {
+                // HTMX: render the polling status partial
+                $rebuildStatus = $this->botService->getRebuildStatus();
+                $this->renderPartial('bot/_rebuild_status', [
+                    'status' => $rebuildStatus['status'],
+                    'log'    => $rebuildStatus['log'],
+                ]);
+                return;
+            }
+            $this->addFlash('success', trans('bot.rebuild_started'));
         } else {
+            if ($this->isHtmx()) {
+                // HTMX: render the failed status partial
+                $this->renderPartial('bot/_rebuild_status', [
+                    'status' => 'failed',
+                    'log'    => $result['output'],
+                ]);
+                return;
+            }
             $this->addFlash('error', trans('bot.rebuild_failed', ['error' => $result['output']]));
             error_log('Bot rebuild failed: ' . $result['output']);
         }
 
         $this->redirect('/bot');
+    }
+
+    /**
+     * GET /bot/rebuild-status — Poll bot rebuild status (HTMX partial).
+     *
+     * Returns the current rebuild status + log tail. The partial auto-polls
+     * every 3s while status is "running" and stops on "success"/"failed".
+     */
+    public function rebuildStatus(): void
+    {
+        $this->requirePortalAdmin();
+
+        $rebuildStatus = $this->botService->getRebuildStatus();
+
+        $this->renderPartial('bot/_rebuild_status', [
+            'status' => $rebuildStatus['status'],
+            'log'    => $rebuildStatus['log'],
+        ]);
     }
 
     /**
@@ -128,7 +166,13 @@ class BotController extends Controller
         $this->requirePortalAdmin();
 
         $lines = $this->getQueryInt('lines', 100);
-        $result = $this->botService->getLogs($lines);
+        $type = $this->getQuery('type', 'docker');
+
+        if ($type === 'rebuild') {
+            $result = $this->botService->getRebuildLog($lines);
+        } else {
+            $result = $this->botService->getLogs($lines);
+        }
 
         $this->renderPartial('bot/_logs', [
             'logs'    => $result['output'],

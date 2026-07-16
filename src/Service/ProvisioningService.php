@@ -496,33 +496,63 @@ class ProvisioningService
      */
     public function rebuildImage(string $slug): array
     {
-        $dockerDir  = $this->getDockerDir();
+        $dockerDir   = $this->getDockerDir();
         $instanceDir = $this->getInstancesDir() . '/' . $slug;
-        $logFile    = "/tmp/dsc-rebuild-{$slug}.log";
-        $statusFile = "/tmp/dsc-rebuild-{$slug}.status";
-        $scriptFile = "/tmp/dsc-rebuild-{$slug}.sh";
+        $logFile     = "/tmp/dsc-rebuild-{$slug}.log";
+        $statusFile  = "/tmp/dsc-rebuild-{$slug}.status";
+        $pidFile     = "/tmp/dsc-rebuild-{$slug}.pid";
+        $scriptFile  = "/tmp/dsc-rebuild-{$slug}.sh";
+        $buildLock   = '/tmp/dsc-build.lock';
+
+        // Lock guard: reject if a rebuild is already in progress for this org
+        $currentStatus = $this->getRebuildStatus($slug);
+        if ($currentStatus['status'] === 'running') {
+            return [
+                'success'   => false,
+                'output'    => trans('org.rebuild_already_running'),
+                'exit_code' => 1,
+            ];
+        }
 
         // Write a small script that runs build + recreate in the background.
         // IMPORTANT: use \$ to escape shell variables from PHP heredoc interpolation.
+        //
+        // flock serializes docker build across orgs (BuildKit allows only one
+        // concurrent build connection). timeout 600 prevents a stuck build from
+        // holding the lock forever. docker builder prune clears stale BuildKit
+        // frontend cache that can cause connection errors (--filter type=frontend
+        // preserves apt layer cache, so rebuild stays fast).
         $script = <<<BASH
 #!/bin/bash
 echo "running" > "{$statusFile}"
+echo \$\$ > "{$pidFile}"
 echo "=== Rebuild started at \$(date) ===" > "{$logFile}"
 echo "" >> "{$logFile}"
-echo "--- Step 1: docker build (DOCKER_BUILDKIT=1) ---" >> "{$logFile}"
-sudo env DOCKER_BUILDKIT=1 docker build -t dsc-instance:base {$dockerDir} >> "{$logFile}" 2>&1
-BUILD_EXIT=\$?
-echo "" >> "{$logFile}"
-echo "--- Step 2: docker compose up --force-recreate ---" >> "{$logFile}"
-cd {$instanceDir} && sudo docker compose up -d --force-recreate >> "{$logFile}" 2>&1
-COMPOSE_EXIT=\$?
-echo "" >> "{$logFile}"
-echo "=== Rebuild finished at \$(date) (build_exit=\$BUILD_EXIT, compose_exit=\$COMPOSE_EXIT) ===" >> "{$logFile}"
-if [ \$BUILD_EXIT -eq 0 ] && [ \$COMPOSE_EXIT -eq 0 ]; then
-    echo "success" > "{$statusFile}"
-else
-    echo "failed" > "{$statusFile}"
-fi
+
+(
+    flock -w 600 9 || { echo "failed" > "{$statusFile}"; exit 1; }
+
+    echo "--- Step 0: docker builder prune (frontend cache safety net) ---" >> "{$logFile}"
+    sudo docker builder prune -a --filter type=frontend --force >> "{$logFile}" 2>&1
+    echo "" >> "{$logFile}"
+
+    echo "--- Step 1: docker build ---" >> "{$logFile}"
+    timeout 600 sudo docker build -t dsc-instance:base {$dockerDir} >> "{$logFile}" 2>&1
+    BUILD_EXIT=\$?
+    echo "" >> "{$logFile}"
+
+    echo "--- Step 2: docker compose up --force-recreate ---" >> "{$logFile}"
+    cd {$instanceDir} && sudo docker compose up -d --force-recreate >> "{$logFile}" 2>&1
+    COMPOSE_EXIT=\$?
+    echo "" >> "{$logFile}"
+
+    echo "=== Rebuild finished at \$(date) (build_exit=\$BUILD_EXIT, compose_exit=\$COMPOSE_EXIT) ===" >> "{$logFile}"
+    if [ \$BUILD_EXIT -eq 0 ] && [ \$COMPOSE_EXIT -eq 0 ]; then
+        echo "success" > "{$statusFile}"
+    else
+        echo "failed" > "{$statusFile}"
+    fi
+) 9>"{$buildLock}"
 BASH;
 
         file_put_contents($scriptFile, $script);
@@ -538,6 +568,103 @@ BASH;
             'output'    => "Rebuild started in background. Log: {$logFile}",
             'exit_code' => 0,
         ];
+    }
+
+    /**
+     * Read the rebuild status for an org.
+     *
+     * Checks /tmp/dsc-rebuild-{slug}.status and the PID file. If the status
+     * is "running" but the PID process is no longer alive (stale), the status
+     * is treated as "failed" and the status file is updated.
+     *
+     * @param string $slug Org slug
+     * @return array{status: string, log: string}
+     */
+    public function getRebuildStatus(string $slug): array
+    {
+        $statusFile = "/tmp/dsc-rebuild-{$slug}.status";
+        $pidFile    = "/tmp/dsc-rebuild-{$slug}.pid";
+        $logFile    = "/tmp/dsc-rebuild-{$slug}.log";
+
+        if (!is_file($statusFile)) {
+            return ['status' => 'none', 'log' => ''];
+        }
+
+        $status = trim((string)file_get_contents($statusFile));
+
+        // Stale PID check: if status is "running" but the process is dead, mark as failed
+        if ($status === 'running' && is_file($pidFile)) {
+            $pid = (int)trim((string)file_get_contents($pidFile));
+            if ($pid > 0) {
+                // kill -0 returns 0 if the process is alive, 1 if dead
+                $checkCmd = sprintf('kill -0 %d 2>&1', $pid);
+                $checkResult = $this->executeCommand($checkCmd);
+                if ($checkResult['exit_code'] !== 0) {
+                    // Process is dead — update status to "failed"
+                    file_put_contents($statusFile, "failed\n");
+                    $status = 'failed';
+                }
+            }
+        }
+
+        $logTail = '';
+        if (is_file($logFile)) {
+            $logContent = file_get_contents($logFile);
+            if ($logContent !== false) {
+                $lines = explode("\n", $logContent);
+                $tailLines = array_slice($lines, -100);
+                $logTail = implode("\n", $tailLines);
+            }
+        }
+
+        return ['status' => $status, 'log' => $logTail];
+    }
+
+    /**
+     * Read the rebuild log file for an org (used by the logs tab).
+     *
+     * @param string $slug Org slug
+     * @param int $lines Number of lines to tail (default 100, max 500)
+     * @return array{success: bool, output: string}
+     */
+    public function getRebuildLog(string $slug, int $lines = 100): array
+    {
+        $lines = max(1, min($lines, 500));
+        $logFile = "/tmp/dsc-rebuild-{$slug}.log";
+
+        if (!is_file($logFile)) {
+            return ['success' => true, 'output' => ''];
+        }
+
+        $content = file_get_contents($logFile);
+        if ($content === false) {
+            return ['success' => false, 'output' => 'Failed to read log file'];
+        }
+
+        $allLines = explode("\n", $content);
+        $tailLines = array_slice($allLines, -$lines);
+        return ['success' => true, 'output' => implode("\n", $tailLines)];
+    }
+
+    /**
+     * Clear rebuild status files for an org (cleanup after completion).
+     *
+     * @param string $slug Org slug
+     * @return void
+     */
+    public function clearRebuildStatus(string $slug): void
+    {
+        $files = [
+            "/tmp/dsc-rebuild-{$slug}.status",
+            "/tmp/dsc-rebuild-{$slug}.log",
+            "/tmp/dsc-rebuild-{$slug}.pid",
+            "/tmp/dsc-rebuild-{$slug}.sh",
+        ];
+        foreach ($files as $file) {
+            if (is_file($file)) {
+                @unlink($file);
+            }
+        }
     }
 
     /**
@@ -629,6 +756,69 @@ BASH;
         }
 
         return null;
+    }
+
+    /**
+     * Get the container creation timestamp (last time the container was
+     * (re)created by a rebuild or reprovision).
+     *
+     * Reads the Docker `{{.Created}}` field (ISO 8601 / RFC 3339 with
+     * nanoseconds and a trailing Z, e.g. `2026-07-13T15:42:19.123456789Z`).
+     *
+     * @param string $slug Org slug
+     * @return string|null Timestamp string as returned by Docker, or null on failure
+     */
+    public function getContainerCreatedAt(string $slug): ?string
+    {
+        $containerName = 'dsc-' . $slug;
+
+        $cmd = sprintf(
+            "sudo docker inspect --format='{{.Created}}' %s 2>&1",
+            escapeshellarg($containerName)
+        );
+        $result = $this->executeCommand($cmd);
+
+        if (!$result['success']) {
+            return null;
+        }
+
+        $created = trim($result['output']);
+        if ($created === '') {
+            return null;
+        }
+
+        return $created;
+    }
+
+    /**
+     * Get the container last start/restart timestamp.
+     *
+     * Reads the Docker `{{.State.StartedAt}}` field (ISO 8601 / RFC 3339 with
+     * nanoseconds and a trailing Z, e.g. `2026-07-13T15:42:19.123456789Z`).
+     *
+     * @param string $slug Org slug
+     * @return string|null Timestamp string as returned by Docker, or null on failure
+     */
+    public function getContainerStartedAt(string $slug): ?string
+    {
+        $containerName = 'dsc-' . $slug;
+
+        $cmd = sprintf(
+            "sudo docker inspect --format='{{.State.StartedAt}}' %s 2>&1",
+            escapeshellarg($containerName)
+        );
+        $result = $this->executeCommand($cmd);
+
+        if (!$result['success']) {
+            return null;
+        }
+
+        $started = trim($result['output']);
+        if ($started === '') {
+            return null;
+        }
+
+        return $started;
     }
 
     /**

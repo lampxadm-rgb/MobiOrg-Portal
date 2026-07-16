@@ -293,11 +293,24 @@ class OrgController extends Controller
 
         $admins = $this->orgService->getOrgAdmins($id);
 
+        // Check rebuild status for auto-resume polling on page load
+        $rebuildStatus = $this->provisioningService()->getRebuildStatus($org['slug'] ?? '');
+
+        // Container creation timestamp (last time the container was recreated)
+        $containerCreatedAt = $this->provisioningService()->getContainerCreatedAt($org['slug'] ?? '');
+
+        // Container last start/restart timestamp (dynamic Docker read)
+        $containerStartedAt = $this->provisioningService()->getContainerStartedAt($org['slug'] ?? '');
+
         $this->render('orgs/show', [
-            'pageTitle'      => trans('org.detail'),
-            'org'             => $org,
-            'admins'          => $admins,
-            'isPortalAdmin'   => $isPortal,
+            'pageTitle'         => trans('org.detail'),
+            'org'                => $org,
+            'admins'             => $admins,
+            'isPortalAdmin'      => $isPortal,
+            'rebuildStatus'      => $rebuildStatus['status'],
+            'rebuildLog'         => $rebuildStatus['log'],
+            'containerCreatedAt' => $containerCreatedAt,
+            'containerStartedAt' => $containerStartedAt,
         ]);
     }
 
@@ -465,6 +478,9 @@ class OrgController extends Controller
 
     /**
      * GET /org/{id}/logs — View container logs (HTMX partial, portal admin only).
+     *
+     * Supported types: docker (container stdout), error (Apache error log),
+     * access (Apache access log), rebuild (rebuild output from /tmp/dsc-rebuild-{slug}.log).
      */
     public function logs(int $id): void
     {
@@ -479,6 +495,18 @@ class OrgController extends Controller
         $lines = $this->getQueryInt('lines', 100);
         $type = $this->getQuery('type', 'docker');
         $slug = $org['slug'] ?? '';
+
+        // Rebuild logs are available even if container is not currently active
+        // (the rebuild log file persists in /tmp/)
+        if ($type === 'rebuild') {
+            $result = $this->provisioningService()->getRebuildLog($slug, $lines);
+            $this->renderPartial('orgs/_logs', [
+                'logs'    => $result['output'],
+                'success' => $result['success'],
+                'error'   => null,
+            ]);
+            return;
+        }
 
         // Only allow log retrieval for provisioned containers
         if (($org['provisioning_state'] ?? '') !== 'active') {
@@ -544,6 +572,9 @@ class OrgController extends Controller
      * Rebuilds the base image (dsc-instance:base) from portal/docker/ files,
      * then recreates the container with the new image. Volumes (DB + code) are preserved.
      * Needed when entrypoint.sh, setup_db.sql, or update_db.sql change.
+     *
+     * HTMX-aware: if the request is from HTMX, renders the rebuild status partial
+     * (which starts polling). Otherwise, falls back to redirect + flash.
      */
     public function rebuild(int $id): void
     {
@@ -563,13 +594,58 @@ class OrgController extends Controller
         $result = $this->provisioningService()->rebuildImage($org['slug']);
 
         if ($result['success']) {
+            if ($this->isHtmx()) {
+                // HTMX: render the polling status partial (replaces the button area)
+                $rebuildStatus = $this->provisioningService()->getRebuildStatus($org['slug']);
+                $this->renderPartial('orgs/_rebuild_status', [
+                    'status' => $rebuildStatus['status'],
+                    'log'    => $rebuildStatus['log'],
+                    'orgId'  => $id,
+                ]);
+                return;
+            }
             $this->addFlash('success', trans('org.rebuild_started'));
         } else {
+            if ($this->isHtmx()) {
+                // HTMX: render the failed status partial
+                $this->renderPartial('orgs/_rebuild_status', [
+                    'status' => 'failed',
+                    'log'    => $result['output'],
+                    'orgId'  => $id,
+                ]);
+                return;
+            }
             $this->addFlash('error', trans('org.rebuild_failed', ['error' => $result['output']]));
             error_log('Image rebuild failed for org ' . $id . ': ' . $result['output']);
         }
 
         $this->redirect('/org/' . $id);
+    }
+
+    /**
+     * GET /org/{id}/rebuild-status — Poll rebuild status (HTMX partial, portal admin only).
+     *
+     * Returns the current rebuild status + log tail. The partial auto-polls
+     * every 3s while status is "running" and stops when it becomes
+     * "success" or "failed".
+     */
+    public function rebuildStatus(int $id): void
+    {
+        $this->requirePortalAdmin();
+
+        $org = $this->orgService->getOrgById($id);
+        if ($org === null) {
+            $this->addFlash('error', trans('org.errors.not_found'));
+            $this->redirect('/orgs');
+        }
+
+        $rebuildStatus = $this->provisioningService()->getRebuildStatus($org['slug']);
+
+        $this->renderPartial('orgs/_rebuild_status', [
+            'status' => $rebuildStatus['status'],
+            'log'    => $rebuildStatus['log'],
+            'orgId'  => $id,
+        ]);
     }
 
     /**

@@ -175,38 +175,173 @@ class BotService
      * Rebuild the bot Docker image (git pull is handled by entrypoint on restart).
      *
      * Rebuilds dsc-bot:latest from the Dockerfile, then recreates the container.
+     * Runs asynchronously in the background via nohup to avoid blocking PHP-FPM
+     * workers. Output is logged to /tmp/dsc-bot-rebuild.log.
+     * Status is tracked in /tmp/dsc-bot-rebuild.status.
      *
-     * @return array{success: bool, output: string}
+     * @return array{success: bool, output: string, exit_code: int}
      */
     public function rebuild(): array
     {
-        // 1. Build the image
-        $buildCmd = sprintf(
-            'sudo docker build -t %s -f %s %s 2>&1',
-            escapeshellarg(self::IMAGE_NAME),
-            escapeshellarg(self::DOCKERFILE_DIR . 'bot.Dockerfile'),
-            escapeshellarg(self::DOCKERFILE_DIR)
-        );
-        $buildResult = $this->executeCommand($buildCmd);
+        $dockerDir  = self::DOCKERFILE_DIR;
+        $composeDir = dirname(self::COMPOSE_FILE);
+        $logFile    = '/tmp/dsc-bot-rebuild.log';
+        $statusFile = '/tmp/dsc-bot-rebuild.status';
+        $pidFile    = '/tmp/dsc-bot-rebuild.pid';
+        $scriptFile = '/tmp/dsc-bot-rebuild.sh';
+        $buildLock  = '/tmp/dsc-build.lock';
 
-        if (!$buildResult['success']) {
+        // Lock guard: reject if a rebuild is already in progress
+        $currentStatus = $this->getRebuildStatus();
+        if ($currentStatus['status'] === 'running') {
             return [
-                'success' => false,
-                'output'  => 'Build failed: ' . $buildResult['output'],
+                'success'   => false,
+                'output'    => trans('bot.rebuild_already_running'),
+                'exit_code' => 1,
             ];
         }
 
-        // 2. Recreate the container with the new image
-        $upCmd = sprintf(
-            'cd %s && sudo docker compose -f bot-compose.yml up -d --force-recreate 2>&1',
-            escapeshellarg(dirname(self::COMPOSE_FILE))
-        );
-        $upResult = $this->executeCommand($upCmd);
+        // Write a small script that runs build + recreate in the background.
+        // flock serializes docker build across orgs/bot (BuildKit single-connection).
+        // timeout 600 prevents a stuck build from holding the lock forever.
+        // docker builder prune clears stale BuildKit frontend cache (safety net).
+        $script = <<<BASH
+#!/bin/bash
+echo "running" > "{$statusFile}"
+echo \$\$ > "{$pidFile}"
+echo "=== Bot rebuild started at \$(date) ===" > "{$logFile}"
+echo "" >> "{$logFile}"
+
+(
+    flock -w 600 9 || { echo "failed" > "{$statusFile}"; exit 1; }
+
+    echo "--- Step 0: docker builder prune (frontend cache safety net) ---" >> "{$logFile}"
+    sudo docker builder prune -a --filter type=frontend --force >> "{$logFile}" 2>&1
+    echo "" >> "{$logFile}"
+
+    echo "--- Step 1: docker build ---" >> "{$logFile}"
+    timeout 600 sudo docker build -t dsc-bot:latest -f bot.Dockerfile {$dockerDir} >> "{$logFile}" 2>&1
+    BUILD_EXIT=\$?
+    echo "" >> "{$logFile}"
+
+    echo "--- Step 2: docker compose up --force-recreate ---" >> "{$logFile}"
+    cd {$composeDir} && sudo docker compose -f bot-compose.yml up -d --force-recreate >> "{$logFile}" 2>&1
+    COMPOSE_EXIT=\$?
+    echo "" >> "{$logFile}"
+
+    echo "=== Bot rebuild finished at \$(date) (build_exit=\$BUILD_EXIT, compose_exit=\$COMPOSE_EXIT) ===" >> "{$logFile}"
+    if [ \$BUILD_EXIT -eq 0 ] && [ \$COMPOSE_EXIT -eq 0 ]; then
+        echo "success" > "{$statusFile}"
+    else
+        echo "failed" > "{$statusFile}"
+    fi
+) 9>"{$buildLock}"
+BASH;
+
+        file_put_contents($scriptFile, $script);
+        chmod($scriptFile, 0755);
+
+        // Launch in background with nohup — detaches from PHP process
+        $cmd = sprintf('nohup %s > /dev/null 2>&1 &', escapeshellarg($scriptFile));
+        $this->executeCommand($cmd);
 
         return [
-            'success' => $upResult['success'],
-            'output'  => $buildResult['output'] . "\n---\n" . $upResult['output'],
+            'success'   => true, // means "started successfully", not "build completed"
+            'output'    => "Bot rebuild started in background. Log: {$logFile}",
+            'exit_code' => 0,
         ];
+    }
+
+    /**
+     * Read the bot rebuild status.
+     *
+     * Checks /tmp/dsc-bot-rebuild.status and the PID file. If the status
+     * is "running" but the PID process is no longer alive (stale), the status
+     * is treated as "failed" and the status file is updated.
+     *
+     * @return array{status: string, log: string}
+     */
+    public function getRebuildStatus(): array
+    {
+        $statusFile = '/tmp/dsc-bot-rebuild.status';
+        $pidFile    = '/tmp/dsc-bot-rebuild.pid';
+        $logFile    = '/tmp/dsc-bot-rebuild.log';
+
+        if (!is_file($statusFile)) {
+            return ['status' => 'none', 'log' => ''];
+        }
+
+        $status = trim((string)file_get_contents($statusFile));
+
+        // Stale PID check: if status is "running" but the process is dead, mark as failed
+        if ($status === 'running' && is_file($pidFile)) {
+            $pid = (int)trim((string)file_get_contents($pidFile));
+            if ($pid > 0) {
+                $checkCmd = sprintf('kill -0 %d 2>&1', $pid);
+                $checkResult = $this->executeCommand($checkCmd);
+                if ($checkResult['exit_code'] !== 0) {
+                    file_put_contents($statusFile, "failed\n");
+                    $status = 'failed';
+                }
+            }
+        }
+
+        $logTail = '';
+        if (is_file($logFile)) {
+            $logContent = file_get_contents($logFile);
+            if ($logContent !== false) {
+                $lines = explode("\n", $logContent);
+                $tailLines = array_slice($lines, -100);
+                $logTail = implode("\n", $tailLines);
+            }
+        }
+
+        return ['status' => $status, 'log' => $logTail];
+    }
+
+    /**
+     * Read the bot rebuild log file (used by the logs tab).
+     *
+     * @param int $lines Number of lines to tail (default 100, max 500)
+     * @return array{success: bool, output: string}
+     */
+    public function getRebuildLog(int $lines = 100): array
+    {
+        $lines = max(1, min($lines, 500));
+        $logFile = '/tmp/dsc-bot-rebuild.log';
+
+        if (!is_file($logFile)) {
+            return ['success' => true, 'output' => ''];
+        }
+
+        $content = file_get_contents($logFile);
+        if ($content === false) {
+            return ['success' => false, 'output' => 'Failed to read log file'];
+        }
+
+        $allLines = explode("\n", $content);
+        $tailLines = array_slice($allLines, -$lines);
+        return ['success' => true, 'output' => implode("\n", $tailLines)];
+    }
+
+    /**
+     * Clear bot rebuild status files (cleanup after completion).
+     *
+     * @return void
+     */
+    public function clearRebuildStatus(): void
+    {
+        $files = [
+            '/tmp/dsc-bot-rebuild.status',
+            '/tmp/dsc-bot-rebuild.log',
+            '/tmp/dsc-bot-rebuild.pid',
+            '/tmp/dsc-bot-rebuild.sh',
+        ];
+        foreach ($files as $file) {
+            if (is_file($file)) {
+                @unlink($file);
+            }
+        }
     }
 
     /**

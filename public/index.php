@@ -184,13 +184,19 @@ $routes = [
     'GET /admin/tokens'          => [\App\Controller\RegistrationTokenController::class, 'index'],
     'POST /admin/tokens/generate'=> [\App\Controller\RegistrationTokenController::class, 'generate'],
 
+    // --- ADMIN PROFILE (portal admin only) ---
+    'GET /admin/profile'              => [\App\Controller\AuthController::class, 'profile'],
+    'POST /admin/profile/password'    => [\App\Controller\AuthController::class, 'changePassword'],
+    'POST /admin/profile/username'    => [\App\Controller\AuthController::class, 'changeUsername'],
+
     // --- BOT MANAGEMENT (portal admin only) ---
     'GET /bot'          => [\App\Controller\BotController::class, 'index'],
     'GET /bot/logs'     => [\App\Controller\BotController::class, 'logs'],
     'POST /bot/start'   => [\App\Controller\BotController::class, 'start'],
     'POST /bot/stop'    => [\App\Controller\BotController::class, 'stop'],
     'POST /bot/restart' => [\App\Controller\BotController::class, 'restart'],
-    'POST /bot/rebuild' => [\App\Controller\BotController::class, 'rebuild'],
+    'POST /bot/rebuild'         => [\App\Controller\BotController::class, 'rebuild'],
+    'GET /bot/rebuild-status'   => [\App\Controller\BotController::class, 'rebuildStatus'],
 ];
 
 // --- Route Table (dynamic, regex) ---
@@ -253,6 +259,11 @@ $dynamicRoutes = [
     // POST /org/{id}/rebuild — rebuild Docker image + recreate container
     '#^POST /org/(\d+)/rebuild$#' => [
         \App\Controller\OrgController::class, 'rebuild',
+        fn($m) => [(int)$m[1]],
+    ],
+    // GET /org/{id}/rebuild-status — poll rebuild status (HTMX partial)
+    '#^GET /org/(\d+)/rebuild-status$#' => [
+        \App\Controller\OrgController::class, 'rebuildStatus',
         fn($m) => [(int)$m[1]],
     ],
     // POST /org/{id}/deprovision

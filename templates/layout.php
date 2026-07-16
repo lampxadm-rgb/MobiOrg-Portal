@@ -152,6 +152,15 @@ $currentLocale = \App\Core\Translator::getLocale();
                                 <span class="badge text-bg-secondary"><?= htmlspecialchars($userLabel) ?></span>
                             </a>
                             <ul class="dropdown-menu dropdown-menu-end">
+                                <?php if ($portalAdmin !== null): ?>
+                                <li>
+                                    <a class="dropdown-item" href="/admin/profile">
+                                        <i class="bi bi-person-gear me-1"></i>
+                                        <?= htmlspecialchars(trans('auth.profile')) ?>
+                                    </a>
+                                </li>
+                                <li><hr class="dropdown-divider"></li>
+                                <?php endif; ?>
                                 <li>
                                     <form method="POST" action="<?= htmlspecialchars($logoutUrl) ?>">
                                         <?= csrf_field() ?>

@@ -352,4 +352,89 @@ class AuthController extends Controller
         $this->addFlash('success', trans('auth.discord_logout_success'));
         $this->redirect('/');
     }
+
+    // =========================================================================
+    // Admin Profile Management (portal admin only)
+    // =========================================================================
+
+    /**
+     * GET /admin/profile — Show the profile/account management page.
+     */
+    public function profile(): void
+    {
+        $admin = $this->authService->getCurrentAdmin();
+        if ($admin === null) {
+            $this->addFlash('error', trans('auth.login_required'));
+            $this->redirect('/login');
+        }
+
+        $this->render('admin_profile', [
+            'pageTitle' => trans('auth.profile_title'),
+            'admin'     => $admin,
+        ]);
+    }
+
+    /**
+     * POST /admin/profile/password — Change the admin's password.
+     */
+    public function changePassword(): void
+    {
+        $adminId = $this->authService->getCurrentAdminId();
+        if ($adminId === null) {
+            $this->addFlash('error', trans('auth.login_required'));
+            $this->redirect('/login');
+        }
+
+        $current        = $this->getPostString('current_password');
+        $new            = $this->getPostString('new_password');
+        $newConfirm     = $this->getPostString('new_password_confirm');
+
+        if ($current === '' || $new === '' || $newConfirm === '') {
+            $this->addFlash('error', trans('auth.password_mismatch'));
+            $this->redirect('/admin/profile');
+        }
+
+        if ($new !== $newConfirm) {
+            $this->addFlash('error', trans('auth.password_mismatch'));
+            $this->redirect('/admin/profile');
+        }
+
+        if (mb_strlen($new) < 6) {
+            $this->addFlash('error', trans('auth.password_too_short'));
+            $this->redirect('/admin/profile');
+        }
+
+        if ($this->authService->updatePassword($adminId, $current, $new)) {
+            $this->addFlash('success', trans('auth.password_changed'));
+        } else {
+            $this->addFlash('error', trans('auth.current_password_wrong'));
+        }
+        $this->redirect('/admin/profile');
+    }
+
+    /**
+     * POST /admin/profile/username — Change the admin's username.
+     */
+    public function changeUsername(): void
+    {
+        $adminId = $this->authService->getCurrentAdminId();
+        if ($adminId === null) {
+            $this->addFlash('error', trans('auth.login_required'));
+            $this->redirect('/login');
+        }
+
+        $newUsername = $this->getPostString('new_username');
+        if ($newUsername === '') {
+            $this->addFlash('error', trans('auth.username_invalid'));
+            $this->redirect('/admin/profile');
+        }
+
+        try {
+            $this->authService->updateUsername($adminId, $newUsername);
+            $this->addFlash('success', trans('auth.username_changed'));
+        } catch (\RuntimeException $e) {
+            $this->addFlash('error', $e->getMessage());
+        }
+        $this->redirect('/admin/profile');
+    }
 }
