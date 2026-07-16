@@ -11,7 +11,6 @@ declare(strict_types=1);
  * @var array  $org
  * @var array  $admins
  * @var bool   $isPortalAdmin
- * @var string|null $botInviteUrl
  */
 
 $status = $org['status'] ?? 'pending';
@@ -233,26 +232,24 @@ if ($isPortalAdmin) {
             </script>
         <?php endif; ?>
 
-        <!-- Bot invite link -->
-        <?php if ($botInviteUrl !== null): ?>
-            <div class="card mb-4">
-                <div class="card-header">
-                    <h5 class="mb-0">
-                        <i class="bi bi-robot"></i>
-                        <?= htmlspecialchars(trans('org.invite_bot')) ?>
-                    </h5>
-                </div>
-                <div class="card-body">
-                    <p class="text-muted small mb-2">
-                        Invite the DSC bot to your Discord server to activate this organization.
-                    </p>
-                    <a href="<?= htmlspecialchars($botInviteUrl) ?>" target="_blank" class="btn btn-success">
-                        <i class="bi bi-box-arrow-up-right"></i>
-                        <?= htmlspecialchars(trans('org.invite_bot')) ?>
-                    </a>
+        <!-- Bot status (HTMX lazy load — real-time presence) -->
+        <div class="card mb-4">
+            <div class="card-header">
+                <h5 class="mb-0">
+                    <i class="bi bi-robot"></i>
+                    <?= htmlspecialchars(trans('org.bot_status')) ?>
+                </h5>
+            </div>
+            <div class="card-body" id="bot-status-container"
+                hx-get="/org/<?= (int)$org['id'] ?>/bot-status"
+                hx-trigger="load"
+                hx-swap="innerHTML">
+                <div class="text-center py-3">
+                    <div class="spinner-grow spinner-grow-sm text-primary" role="status"></div>
+                    <p class="text-muted small mt-2"><?= htmlspecialchars(trans('common.loading')) ?></p>
                 </div>
             </div>
-        <?php endif; ?>
+        </div>
     </div>
 
     <!-- Sidebar: Admins + Actions -->

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Controller;
 
 use App\Core\Controller;
+use App\Service\BotService;
 use App\Service\DiscordOAuthService;
 use App\Service\OrgService;
 use App\Service\ProvisioningService;
@@ -27,11 +28,20 @@ class OrgController extends Controller
     private DiscordOAuthService $discordOAuth;
     private ?ProvisioningService $provisioningService = null;
     private ?RegistrationTokenService $tokenService = null;
+    private ?BotService $botService = null;
 
     public function __construct()
     {
         $this->orgService = new OrgService();
         $this->discordOAuth = new DiscordOAuthService();
+    }
+
+    /**
+     * Lazy-load the BotService (avoids docker/sudo dependency in tests).
+     */
+    private function botService(): BotService
+    {
+        return $this->botService ??= new BotService();
     }
 
     /**
@@ -283,27 +293,82 @@ class OrgController extends Controller
 
         $admins = $this->orgService->getOrgAdmins($id);
 
-        // Bot invite URL — only shown to Discord org admins (not portal admins).
-        // Portal admins manage existing orgs; they don't need to invite the bot.
-        $botInviteUrl = null;
-        if (!$isPortal) {
-            $botClientId = $_ENV['DISCORD_CLIENT_ID'] ?? '';
-            $guildId = $org['discord_guild_id'] ?? null;
-            if ($botClientId !== '' && $guildId !== null) {
-                $botInviteUrl = 'https://discord.com/oauth2/authorize?client_id='
-                    . urlencode($botClientId)
-                    . '&guild_id=' . urlencode((string)$guildId)
-                    . '&scope=bot+applications.commands'
-                    . '&permissions=0';
-            }
-        }
-
         $this->render('orgs/show', [
             'pageTitle'      => trans('org.detail'),
             'org'             => $org,
             'admins'          => $admins,
             'isPortalAdmin'   => $isPortal,
-            'botInviteUrl'   => $botInviteUrl,
+        ]);
+    }
+
+    /**
+     * GET /org/{id}/bot-status — HTMX partial: real-time bot presence.
+     *
+     * Calls the bot's /portal/status endpoint to check if the bot is in the
+     * org's Discord guild. Returns a partial with a status badge (online /
+     * starting / unreachable) or the "Invite Bot" button when the bot is not
+     * in the guild.
+     *
+     * Visible to both portal admins and org admins (same auth as show()).
+     */
+    public function botStatus(int $id): void
+    {
+        if (!$this->isAuthenticated()) {
+            $this->redirect('/login');
+        }
+
+        $org = $this->orgService->getOrgById($id);
+        if ($org === null) {
+            $this->addFlash('error', trans('org.errors.not_found'));
+            $this->redirect('/orgs');
+        }
+
+        $isPortal = $this->isPortalAdmin();
+        if (!$isPortal && !$this->isOrgAdmin($id)) {
+            $this->addFlash('error', trans('org.errors.no_access'));
+            $this->redirect('/orgs');
+        }
+
+        $guildId = $org['discord_guild_id'] ?? null;
+
+        // No guild registered — can't check presence
+        if ($guildId === null || $guildId === '') {
+            $this->renderPartial('orgs/_bot_status', [
+                'state'        => 'no_guild',
+                'botInviteUrl' => null,
+                'isPortalAdmin' => $isPortal,
+            ]);
+            return;
+        }
+
+        // Build the invite URL (needed if bot is NOT in the guild)
+        $botInviteUrl = null;
+        $botClientId = $_ENV['DISCORD_CLIENT_ID'] ?? '';
+        if ($botClientId !== '') {
+            $botInviteUrl = 'https://discord.com/oauth2/authorize?client_id='
+                . urlencode($botClientId)
+                . '&guild_id=' . urlencode((string)$guildId)
+                . '&scope=bot+applications.commands'
+                . '&permissions=0';
+        }
+
+        // Real-time presence check via bot HTTP API
+        $presence = $this->botService()->getGuildPresence((int)$guildId);
+
+        // Determine display state
+        $state = 'offline';
+        if (!$presence['reachable']) {
+            $state = 'unreachable';
+        } elseif (!$presence['ready']) {
+            $state = 'starting';
+        } elseif ($presence['present']) {
+            $state = 'online';
+        }
+
+        $this->renderPartial('orgs/_bot_status', [
+            'state'         => $state,
+            'botInviteUrl'  => $botInviteUrl,
+            'isPortalAdmin' => $isPortal,
         ]);
     }
 

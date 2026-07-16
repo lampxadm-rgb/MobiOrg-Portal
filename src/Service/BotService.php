@@ -222,6 +222,79 @@ class BotService
     }
 
     /**
+     * Check whether the bot is present in a specific Discord guild.
+     *
+     * Calls the bot's /portal/status endpoint (X-PORTAL-SECRET auth) to get
+     * the list of guilds the bot is currently in, then checks if $guildId
+     * is among them. Uses the container IP from getStatus() (docker inspect).
+     *
+     * @param int $guildId Discord guild ID to check
+     * @return array{present: bool, reachable: bool, ready: bool}
+     */
+    public function getGuildPresence(int $guildId): array
+    {
+        $notReachable = ['present' => false, 'reachable' => false, 'ready' => false];
+
+        $status = $this->getStatus();
+        if (!$status['running'] || empty($status['ip'])) {
+            return $notReachable;
+        }
+
+        $secret = $_ENV['PORTAL_BOT_SECRET'] ?? '';
+        if ($secret === '') {
+            return $notReachable;
+        }
+
+        $url = 'http://' . $status['ip'] . ':8081/portal/status';
+
+        $ch = curl_init($url);
+        if ($ch === false) {
+            return $notReachable;
+        }
+
+        curl_setopt_array($ch, [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_HTTPHEADER     => ['X-PORTAL-SECRET: ' . $secret],
+            CURLOPT_TIMEOUT        => 3,
+            CURLOPT_CONNECTTIMEOUT => 2,
+            CURLOPT_FAILONERROR    => false,
+        ]);
+
+        $response = curl_exec($ch);
+        $httpCode = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+        curl_close($ch);
+
+        if ($response === false || $httpCode !== 200) {
+            return $notReachable;
+        }
+
+        $data = json_decode($response, true);
+        if (!is_array($data)) {
+            return $notReachable;
+        }
+
+        $ready = (bool)($data['ready'] ?? false);
+        $guilds = $data['guilds'] ?? [];
+        if (!is_array($guilds)) {
+            $guilds = [];
+        }
+
+        $present = false;
+        foreach ($guilds as $guild) {
+            if ((string)($guild['guild_id'] ?? '') === (string)$guildId) {
+                $present = true;
+                break;
+            }
+        }
+
+        return [
+            'present'   => $present,
+            'reachable' => true,
+            'ready'     => $ready,
+        ];
+    }
+
+    /**
      * Compute human-readable uptime from a Docker ISO timestamp.
      *
      * @param string $startedAt ISO 8601 timestamp (e.g. "2026-07-10T12:30:00.123456789Z")

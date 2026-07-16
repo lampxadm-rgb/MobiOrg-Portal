@@ -215,6 +215,11 @@ $dynamicRoutes = [
         \App\Controller\OrgController::class, 'logs',
         fn($m) => [(int)$m[1]],
     ],
+    // GET /org/{id}/bot-status — real-time bot presence (HTMX partial)
+    '#^GET /org/(\d+)/bot-status$#' => [
+        \App\Controller\OrgController::class, 'botStatus',
+        fn($m) => [(int)$m[1]],
+    ],
     // POST /org/{id}/suspend
     '#^POST /org/(\d+)/suspend$#' => [
         \App\Controller\OrgController::class, 'suspend',
