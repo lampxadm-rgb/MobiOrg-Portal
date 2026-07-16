@@ -140,6 +140,12 @@ $currentLocale = \App\Core\Translator::getLocale();
                                     <?= htmlspecialchars(trans('bot.title')) ?>
                                 </a>
                             </li>
+                            <li class="nav-item">
+                                <a class="nav-link" href="/admin/uex">
+                                    <i class="bi bi-cloud-arrow-down"></i>
+                                    <?= htmlspecialchars(trans('admin_uex.title')) ?>
+                                </a>
+                            </li>
                         <?php endif; ?>
                         <li class="nav-item dropdown">
                             <a class="nav-link dropdown-toggle d-flex align-items-center" href="#" id="userDropdown" role="button" data-bs-toggle="dropdown">

@@ -325,89 +325,6 @@ CREATE SEQUENCE public.bank_transactions_id_seq
 
 ALTER SEQUENCE public.bank_transactions_id_seq OWNED BY public.bank_transactions.id;
 
-CREATE TABLE public.cities (
-    id integer NOT NULL,
-    id_star_system integer,
-    id_planet integer,
-    id_orbit integer,
-    id_moon integer,
-    id_city integer,
-    id_faction integer,
-    id_jurisdiction integer,
-    name character varying(128),
-    nickname character varying(32),
-    is_available boolean,
-    is_available_live boolean,
-    is_visible boolean,
-    is_default boolean,
-    is_monitored boolean,
-    is_armistice boolean,
-    is_landable boolean,
-    is_decommissioned boolean,
-    is_lagrange boolean,
-    is_jump_point boolean,
-    has_quantum_marker boolean,
-    has_trade_terminal boolean,
-    has_habitation boolean,
-    has_refinery boolean,
-    has_cargo_center boolean,
-    has_clinic boolean,
-    has_food boolean,
-    has_shops boolean,
-    has_refuel boolean,
-    has_repair boolean,
-    has_gravity boolean,
-    has_loading_dock boolean,
-    has_docking_port boolean,
-    has_freight_elevator boolean,
-    pad_types character varying(64),
-    date_added bigint,
-    date_modified bigint,
-    star_system_name character varying(64),
-    planet_name character varying(64),
-    orbit_name character varying(64),
-    moon_name character varying(64),
-    city_name character varying(64),
-    faction_name character varying(64),
-    jurisdiction_name character varying(64)
-);
-
-CREATE TABLE public.commodities (
-    id integer NOT NULL,
-    id_parent integer,
-    name character varying(255) NOT NULL,
-    code character varying(50) NOT NULL,
-    slug character varying(255),
-    kind character varying(50),
-    weight_scu numeric(10,3),
-    price_buy numeric(15,2) DEFAULT 0.00,
-    price_sell numeric(15,2) DEFAULT 0.00,
-    is_available boolean DEFAULT false,
-    is_available_live boolean DEFAULT false,
-    is_visible boolean DEFAULT false,
-    is_extractable boolean DEFAULT false,
-    is_mineral boolean DEFAULT false,
-    is_raw boolean DEFAULT false,
-    is_pure boolean DEFAULT false,
-    is_refined boolean DEFAULT false,
-    is_refinable boolean DEFAULT false,
-    is_harvestable boolean DEFAULT false,
-    is_buyable boolean DEFAULT false,
-    is_sellable boolean DEFAULT false,
-    is_temporary boolean DEFAULT false,
-    is_illegal boolean DEFAULT false,
-    is_volatile_qt boolean DEFAULT false,
-    is_volatile_time boolean DEFAULT false,
-    is_inert boolean DEFAULT false,
-    is_explosive boolean DEFAULT false,
-    is_fuel boolean DEFAULT false,
-    is_buggy boolean DEFAULT false,
-    wiki character varying(255),
-    date_added bigint,
-    date_modified bigint,
-    updated_at timestamp without time zone DEFAULT CURRENT_TIMESTAMP
-);
-
 CREATE TABLE public.db_backups (
     id bigint NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
@@ -566,49 +483,6 @@ CREATE SEQUENCE public.discord_events_id_seq
 
 ALTER SEQUENCE public.discord_events_id_seq OWNED BY public.discord_events.id;
 
-CREATE TABLE public.items (
-    id integer NOT NULL,
-    id_parent integer,
-    id_category integer,
-    id_company integer,
-    id_vehicle integer,
-    name character varying(255) NOT NULL,
-    section character varying(100),
-    category character varying(100),
-    company_name character varying(100),
-    vehicle_name character varying(100),
-    slug character varying(255),
-    size character varying(50),
-    uuid character(36),
-    color character varying(50),
-    color2 character varying(50),
-    url_store character varying(255),
-    is_exclusive_pledge boolean DEFAULT false,
-    is_exclusive_subscriber boolean DEFAULT false,
-    is_exclusive_concierge boolean DEFAULT false,
-    is_commodity boolean DEFAULT false,
-    is_harvestable boolean DEFAULT false,
-    notification text,
-    game_version character varying(20),
-    date_added timestamp without time zone,
-    date_modified timestamp without time zone,
-    note text,
-    price bigint,
-    points double precision
-);
-
-CREATE TABLE public.items_category (
-    id integer NOT NULL,
-    type character varying(50),
-    section character varying(100),
-    name character varying(100),
-    is_game_related boolean DEFAULT false,
-    is_mining boolean DEFAULT false,
-    date_added timestamp without time zone,
-    date_modified timestamp without time zone,
-    allow_donation boolean DEFAULT false
-);
-
 CREATE TABLE public.loadouts_fps (
     id integer NOT NULL,
     set_name character varying(100) NOT NULL,
@@ -730,50 +604,6 @@ CREATE SEQUENCE public.role_configurations_id_seq
 
 ALTER SEQUENCE public.role_configurations_id_seq OWNED BY public.role_configurations.id;
 
-CREATE TABLE public.space_stations (
-    id integer NOT NULL,
-    id_star_system integer,
-    id_planet integer,
-    id_orbit integer,
-    id_moon integer,
-    id_faction integer,
-    id_jurisdiction integer,
-    name character varying(128),
-    code character varying(16),
-    is_available boolean,
-    is_available_live boolean,
-    is_visible boolean,
-    is_default boolean,
-    is_monitored boolean,
-    is_armistice boolean,
-    is_landable boolean,
-    is_decommissioned boolean,
-    has_quantum_marker boolean,
-    has_trade_terminal boolean,
-    has_habitation boolean,
-    has_refinery boolean,
-    has_cargo_center boolean,
-    has_clinic boolean,
-    has_food boolean,
-    has_shops boolean,
-    has_refuel boolean,
-    has_repair boolean,
-    has_gravity boolean,
-    has_loading_dock boolean,
-    has_docking_port boolean,
-    has_freight_elevator boolean,
-    pad_types character varying(64),
-    wiki character varying(255),
-    date_added bigint,
-    date_modified bigint,
-    star_system_name character varying(64),
-    planet_name character varying(64),
-    orbit_name character varying(64),
-    moon_name character varying(64),
-    faction_name character varying(64),
-    jurisdiction_name character varying(64)
-);
-
 CREATE TABLE public.system_logs (
     id integer NOT NULL,
     level character varying(20) NOT NULL,
@@ -817,6 +647,89 @@ CREATE SEQUENCE public.trade_prices_id_seq
 
 ALTER SEQUENCE public.trade_prices_id_seq OWNED BY public.trade_prices.id;
 
+CREATE TABLE public.uex_cities (
+    id integer NOT NULL,
+    id_star_system integer,
+    id_planet integer,
+    id_orbit integer,
+    id_moon integer,
+    id_city integer,
+    id_faction integer,
+    id_jurisdiction integer,
+    name character varying(128),
+    nickname character varying(32),
+    is_available boolean,
+    is_available_live boolean,
+    is_visible boolean,
+    is_default boolean,
+    is_monitored boolean,
+    is_armistice boolean,
+    is_landable boolean,
+    is_decommissioned boolean,
+    is_lagrange boolean,
+    is_jump_point boolean,
+    has_quantum_marker boolean,
+    has_trade_terminal boolean,
+    has_habitation boolean,
+    has_refinery boolean,
+    has_cargo_center boolean,
+    has_clinic boolean,
+    has_food boolean,
+    has_shops boolean,
+    has_refuel boolean,
+    has_repair boolean,
+    has_gravity boolean,
+    has_loading_dock boolean,
+    has_docking_port boolean,
+    has_freight_elevator boolean,
+    pad_types character varying(64),
+    date_added bigint,
+    date_modified bigint,
+    star_system_name character varying(64),
+    planet_name character varying(64),
+    orbit_name character varying(64),
+    moon_name character varying(64),
+    city_name character varying(64),
+    faction_name character varying(64),
+    jurisdiction_name character varying(64)
+);
+
+CREATE TABLE public.uex_commodities (
+    id integer NOT NULL,
+    id_parent integer,
+    name character varying(255) NOT NULL,
+    code character varying(50) NOT NULL,
+    slug character varying(255),
+    kind character varying(50),
+    weight_scu numeric(10,3),
+    price_buy numeric(15,2) DEFAULT 0.00,
+    price_sell numeric(15,2) DEFAULT 0.00,
+    is_available boolean DEFAULT false,
+    is_available_live boolean DEFAULT false,
+    is_visible boolean DEFAULT false,
+    is_extractable boolean DEFAULT false,
+    is_mineral boolean DEFAULT false,
+    is_raw boolean DEFAULT false,
+    is_pure boolean DEFAULT false,
+    is_refined boolean DEFAULT false,
+    is_refinable boolean DEFAULT false,
+    is_harvestable boolean DEFAULT false,
+    is_buyable boolean DEFAULT false,
+    is_sellable boolean DEFAULT false,
+    is_temporary boolean DEFAULT false,
+    is_illegal boolean DEFAULT false,
+    is_volatile_qt boolean DEFAULT false,
+    is_volatile_time boolean DEFAULT false,
+    is_inert boolean DEFAULT false,
+    is_explosive boolean DEFAULT false,
+    is_fuel boolean DEFAULT false,
+    is_buggy boolean DEFAULT false,
+    wiki character varying(255),
+    date_added bigint,
+    date_modified bigint,
+    updated_at timestamp without time zone DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE TABLE public.uex_factions (
     id integer NOT NULL,
     ids_star_systems text,
@@ -828,6 +741,49 @@ CREATE TABLE public.uex_factions (
     is_bounty_hunting boolean DEFAULT false,
     date_added bigint,
     date_modified bigint
+);
+
+CREATE TABLE public.uex_items (
+    id integer NOT NULL,
+    id_parent integer,
+    id_category integer,
+    id_company integer,
+    id_vehicle integer,
+    name character varying(255) NOT NULL,
+    section character varying(100),
+    category character varying(100),
+    company_name character varying(100),
+    vehicle_name character varying(100),
+    slug character varying(255),
+    size character varying(50),
+    uuid character(36),
+    color character varying(50),
+    color2 character varying(50),
+    url_store character varying(255),
+    is_exclusive_pledge boolean DEFAULT false,
+    is_exclusive_subscriber boolean DEFAULT false,
+    is_exclusive_concierge boolean DEFAULT false,
+    is_commodity boolean DEFAULT false,
+    is_harvestable boolean DEFAULT false,
+    notification text,
+    game_version character varying(20),
+    date_added timestamp without time zone,
+    date_modified timestamp without time zone,
+    note text,
+    price bigint,
+    points double precision
+);
+
+CREATE TABLE public.uex_items_category (
+    id integer NOT NULL,
+    type character varying(50),
+    section character varying(100),
+    name character varying(100),
+    is_game_related boolean DEFAULT false,
+    is_mining boolean DEFAULT false,
+    date_added timestamp without time zone,
+    date_modified timestamp without time zone,
+    allow_donation boolean DEFAULT false
 );
 
 CREATE TABLE public.uex_jurisdictions (
@@ -956,6 +912,50 @@ CREATE TABLE public.uex_planets (
     jurisdiction_name character varying(128)
 );
 
+CREATE TABLE public.uex_space_stations (
+    id integer NOT NULL,
+    id_star_system integer,
+    id_planet integer,
+    id_orbit integer,
+    id_moon integer,
+    id_faction integer,
+    id_jurisdiction integer,
+    name character varying(128),
+    code character varying(16),
+    is_available boolean,
+    is_available_live boolean,
+    is_visible boolean,
+    is_default boolean,
+    is_monitored boolean,
+    is_armistice boolean,
+    is_landable boolean,
+    is_decommissioned boolean,
+    has_quantum_marker boolean,
+    has_trade_terminal boolean,
+    has_habitation boolean,
+    has_refinery boolean,
+    has_cargo_center boolean,
+    has_clinic boolean,
+    has_food boolean,
+    has_shops boolean,
+    has_refuel boolean,
+    has_repair boolean,
+    has_gravity boolean,
+    has_loading_dock boolean,
+    has_docking_port boolean,
+    has_freight_elevator boolean,
+    pad_types character varying(64),
+    wiki character varying(255),
+    date_added bigint,
+    date_modified bigint,
+    star_system_name character varying(64),
+    planet_name character varying(64),
+    orbit_name character varying(64),
+    moon_name character varying(64),
+    faction_name character varying(64),
+    jurisdiction_name character varying(64)
+);
+
 CREATE TABLE public.uex_star_systems (
     id integer NOT NULL,
     id_faction integer,
@@ -971,6 +971,69 @@ CREATE TABLE public.uex_star_systems (
     date_modified bigint,
     faction_name character varying(128),
     jurisdiction_name character varying(128)
+);
+
+CREATE TABLE public.uex_vehicles (
+    id integer NOT NULL,
+    id_company integer,
+    id_parent integer,
+    ids_vehicles_loaners text,
+    name character varying(255),
+    name_full character varying(255),
+    slug character varying(255),
+    uuid character varying(64),
+    scu double precision DEFAULT 0,
+    crew character varying(50),
+    mass double precision DEFAULT 0,
+    width double precision DEFAULT 0,
+    height double precision DEFAULT 0,
+    length double precision DEFAULT 0,
+    fuel_quantum double precision DEFAULT 0,
+    fuel_hydrogen double precision DEFAULT 0,
+    container_sizes character varying(255),
+    is_addon boolean DEFAULT false,
+    is_boarding boolean DEFAULT false,
+    is_bomber boolean DEFAULT false,
+    is_cargo boolean DEFAULT false,
+    is_carrier boolean DEFAULT false,
+    is_civilian boolean DEFAULT false,
+    is_concept boolean DEFAULT false,
+    is_construction boolean DEFAULT false,
+    is_datarunner boolean DEFAULT false,
+    is_docking boolean DEFAULT false,
+    is_emp boolean DEFAULT false,
+    is_exploration boolean DEFAULT false,
+    is_ground_vehicle boolean DEFAULT false,
+    is_hangar boolean DEFAULT false,
+    is_industrial boolean DEFAULT false,
+    is_interdiction boolean DEFAULT false,
+    is_loading_dock boolean DEFAULT false,
+    is_medical boolean DEFAULT false,
+    is_military boolean DEFAULT false,
+    is_mining boolean DEFAULT false,
+    is_passenger boolean DEFAULT false,
+    is_qed boolean DEFAULT false,
+    is_racing boolean DEFAULT false,
+    is_refinery boolean DEFAULT false,
+    is_refuel boolean DEFAULT false,
+    is_repair boolean DEFAULT false,
+    is_research boolean DEFAULT false,
+    is_salvage boolean DEFAULT false,
+    is_scanning boolean DEFAULT false,
+    is_science boolean DEFAULT false,
+    is_showdown_winner boolean DEFAULT false,
+    is_spaceship boolean DEFAULT false,
+    is_starter boolean DEFAULT false,
+    is_stealth boolean DEFAULT false,
+    is_tractor_beam boolean DEFAULT false,
+    is_quantum_capable boolean DEFAULT false,
+    photo bytea,
+    pad_type character varying(50),
+    game_version character varying(50),
+    date_added bigint,
+    date_modified bigint,
+    company_name character varying(255),
+    url_photo character varying(255)
 );
 
 CREATE TABLE public.units_loadouts (
@@ -1062,69 +1125,6 @@ CREATE SEQUENCE public.users_vehicles_id_seq
 
 ALTER SEQUENCE public.users_vehicles_id_seq OWNED BY public.users_vehicles.id;
 
-CREATE TABLE public.vehicles (
-    id integer NOT NULL,
-    id_company integer,
-    id_parent integer,
-    ids_vehicles_loaners text,
-    name character varying(255),
-    name_full character varying(255),
-    slug character varying(255),
-    uuid character varying(64),
-    scu double precision DEFAULT 0,
-    crew character varying(50),
-    mass double precision DEFAULT 0,
-    width double precision DEFAULT 0,
-    height double precision DEFAULT 0,
-    length double precision DEFAULT 0,
-    fuel_quantum double precision DEFAULT 0,
-    fuel_hydrogen double precision DEFAULT 0,
-    container_sizes character varying(255),
-    is_addon boolean DEFAULT false,
-    is_boarding boolean DEFAULT false,
-    is_bomber boolean DEFAULT false,
-    is_cargo boolean DEFAULT false,
-    is_carrier boolean DEFAULT false,
-    is_civilian boolean DEFAULT false,
-    is_concept boolean DEFAULT false,
-    is_construction boolean DEFAULT false,
-    is_datarunner boolean DEFAULT false,
-    is_docking boolean DEFAULT false,
-    is_emp boolean DEFAULT false,
-    is_exploration boolean DEFAULT false,
-    is_ground_vehicle boolean DEFAULT false,
-    is_hangar boolean DEFAULT false,
-    is_industrial boolean DEFAULT false,
-    is_interdiction boolean DEFAULT false,
-    is_loading_dock boolean DEFAULT false,
-    is_medical boolean DEFAULT false,
-    is_military boolean DEFAULT false,
-    is_mining boolean DEFAULT false,
-    is_passenger boolean DEFAULT false,
-    is_qed boolean DEFAULT false,
-    is_racing boolean DEFAULT false,
-    is_refinery boolean DEFAULT false,
-    is_refuel boolean DEFAULT false,
-    is_repair boolean DEFAULT false,
-    is_research boolean DEFAULT false,
-    is_salvage boolean DEFAULT false,
-    is_scanning boolean DEFAULT false,
-    is_science boolean DEFAULT false,
-    is_showdown_winner boolean DEFAULT false,
-    is_spaceship boolean DEFAULT false,
-    is_starter boolean DEFAULT false,
-    is_stealth boolean DEFAULT false,
-    is_tractor_beam boolean DEFAULT false,
-    is_quantum_capable boolean DEFAULT false,
-    photo bytea,
-    pad_type character varying(50),
-    game_version character varying(50),
-    date_added bigint,
-    date_modified bigint,
-    company_name character varying(255),
-    url_photo character varying(255)
-);
-
 ALTER TABLE ONLY public.asset_logs ALTER COLUMN id SET DEFAULT nextval('public.asset_logs_id_seq'::regclass);
 
 ALTER TABLE ONLY public.asset_price ALTER COLUMN id SET DEFAULT nextval('public.asset_prices_id_seq'::regclass);
@@ -1186,10 +1186,10 @@ ALTER TABLE ONLY public.assets
 ALTER TABLE ONLY public.bank_transactions
     ADD CONSTRAINT bank_transactions_pkey PRIMARY KEY (id);
 
-ALTER TABLE ONLY public.cities
+ALTER TABLE ONLY public.uex_cities
     ADD CONSTRAINT cities_pkey PRIMARY KEY (id);
 
-ALTER TABLE ONLY public.commodities
+ALTER TABLE ONLY public.uex_commodities
     ADD CONSTRAINT commodities_pkey PRIMARY KEY (id);
 
 ALTER TABLE ONLY public.db_backups
@@ -1222,10 +1222,10 @@ ALTER TABLE ONLY public.discord_events_category
 ALTER TABLE ONLY public.discord_events
     ADD CONSTRAINT discord_events_pkey PRIMARY KEY (id);
 
-ALTER TABLE ONLY public.items_category
+ALTER TABLE ONLY public.uex_items_category
     ADD CONSTRAINT items_category_pkey PRIMARY KEY (id);
 
-ALTER TABLE ONLY public.items
+ALTER TABLE ONLY public.uex_items
     ADD CONSTRAINT items_pkey PRIMARY KEY (id);
 
 ALTER TABLE ONLY public.loadouts_fps
@@ -1252,7 +1252,7 @@ ALTER TABLE ONLY public.role_configurations
 ALTER TABLE ONLY public.role_configurations
     ADD CONSTRAINT role_configurations_pkey PRIMARY KEY (id);
 
-ALTER TABLE ONLY public.space_stations
+ALTER TABLE ONLY public.uex_space_stations
     ADD CONSTRAINT space_stations_pkey PRIMARY KEY (id);
 
 ALTER TABLE ONLY public.system_logs
@@ -1309,7 +1309,7 @@ ALTER TABLE ONLY public.users
 ALTER TABLE ONLY public.users_vehicles
     ADD CONSTRAINT users_vehicles_pkey PRIMARY KEY (id);
 
-ALTER TABLE ONLY public.vehicles
+ALTER TABLE ONLY public.uex_vehicles
     ADD CONSTRAINT vehicles_pkey PRIMARY KEY (id);
 
 CREATE INDEX idx_archive_asset_logs_backup ON public.archive_asset_logs USING btree (backup_id);
@@ -1380,7 +1380,7 @@ CREATE INDEX idx_user_credits_user_status ON public.user_credits USING btree (us
 
 CREATE INDEX idx_users_discord_id ON public.users USING btree (discord_id);
 
-CREATE INDEX items_name_idx ON public.items USING btree (name);
+CREATE INDEX items_name_idx ON public.uex_items USING btree (name);
 
 CREATE TRIGGER trg_asset_logs_updated_at BEFORE UPDATE ON public.asset_logs FOR EACH ROW EXECUTE FUNCTION public.update_asset_log_timestamp();
 
@@ -1503,40 +1503,5 @@ ALTER TABLE ONLY public.users_vehicles
     ADD CONSTRAINT users_vehicles_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON UPDATE CASCADE ON DELETE CASCADE;
 
 ALTER TABLE ONLY public.users_vehicles
-    ADD CONSTRAINT users_vehicles_vehicle_fkey FOREIGN KEY (vehicle) REFERENCES public.vehicles(id) ON UPDATE CASCADE ON DELETE CASCADE;
-
--- ---------------------------------------------------------------------------
--- Least-privilege permission model (documentation)
--- ---------------------------------------------------------------------------
--- This file is executed as the `postgres` superuser. All tables, sequences,
--- and functions created above are therefore owned by `postgres`.
---
--- The application user (dsc_{slug}) does NOT exist when this script runs;
--- it is created later by entrypoint.sh::setup_database(). The actual GRANT
--- statements are applied by:
---   - init-db.sh           (on first boot, after setup_db.sql)
---   - entrypoint.sh::apply_least_privilege_grants()  (on every boot)
---
--- Privileges granted to the app user:
---   GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public
---       → DML only (no CREATE, ALTER, DROP, TRUNCATE on all tables)
---   GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public
---       → INSERT into SERIAL/IDENTITY columns (no nextval/currval/setval)
---   GRANT TRUNCATE ON TABLE <14 wipe tables>
---       → WipeService.php TRUNCATE ... RESTART IDENTITY CASCADE
---   GRANT USAGE ON SCHEMA public (no CREATE)
---   ALTER DEFAULT PRIVILEGES FOR ROLE postgres GRANT ... ON TABLES/SEQUENCES
---       → future objects created by update_db.sql (run as postgres) inherit DML
---
--- For TRUNCATE ... RESTART IDENTITY, only the sequence owner can reset it.
--- Since sequences are owned by postgres (created by this script), a DO block
--- in init-db.sh/entrypoint.sh transfers ownership of the sequences belonging
--- to the 14 wipe tables to the app user (table ownership stays with postgres).
---
--- The 14 wipe tables (see WipeService.php):
---   bank_transactions, operations, asset_logs, user_credits,
---   discord_event_assignments, discord_event_signups, discord_event_squad_members,
---   discord_event_squads, discord_events, notifications, system_logs,
---   user_sessions, login_security, assets
--- ---------------------------------------------------------------------------
+    ADD CONSTRAINT users_vehicles_vehicle_fkey FOREIGN KEY (vehicle) REFERENCES public.uex_vehicles(id) ON UPDATE CASCADE ON DELETE CASCADE;
 

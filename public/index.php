@@ -100,6 +100,11 @@ $container->singleton(\App\Service\BotService::class, function ($c) {
     return new \App\Service\BotService();
 });
 
+// Register UexService (singleton — UEX data sync + propagation)
+$container->singleton(\App\Service\UexService::class, function ($c) {
+    return new \App\Service\UexService();
+});
+
 // --- Request Info ---
 $requestUri    = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH);
 $requestMethod = $_SERVER['REQUEST_METHOD'] ?? 'GET';
@@ -197,6 +202,13 @@ $routes = [
     'POST /bot/restart' => [\App\Controller\BotController::class, 'restart'],
     'POST /bot/rebuild'         => [\App\Controller\BotController::class, 'rebuild'],
     'GET /bot/rebuild-status'   => [\App\Controller\BotController::class, 'rebuildStatus'],
+
+    // --- UEX DATA MANAGEMENT (portal admin only) ---
+    'GET /admin/uex'            => [\App\Controller\UexAdminController::class, 'index'],
+    'POST /admin/uex/sync'      => [\App\Controller\UexAdminController::class, 'sync'],
+    'POST /admin/uex/sync-all'  => [\App\Controller\UexAdminController::class, 'syncAll'],
+    'POST /admin/uex/propagate' => [\App\Controller\UexAdminController::class, 'propagate'],
+    'GET /admin/uex/status'     => [\App\Controller\UexAdminController::class, 'status'],
 ];
 
 // --- Route Table (dynamic, regex) ---
