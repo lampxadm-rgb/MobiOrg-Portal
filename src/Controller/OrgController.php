@@ -10,6 +10,7 @@ use App\Service\DiscordOAuthService;
 use App\Service\OrgService;
 use App\Service\ProvisioningService;
 use App\Service\RegistrationTokenService;
+use App\Service\StarCitizenService;
 
 /**
  * Org Controller — Organization management.
@@ -29,6 +30,7 @@ class OrgController extends Controller
     private ?ProvisioningService $provisioningService = null;
     private ?RegistrationTokenService $tokenService = null;
     private ?BotService $botService = null;
+    private ?StarCitizenService $starCitizenService = null;
 
     public function __construct()
     {
@@ -58,6 +60,14 @@ class OrgController extends Controller
     private function provisioningService(): ProvisioningService
     {
         return $this->provisioningService ??= new ProvisioningService($this->orgService);
+    }
+
+    /**
+     * Lazy-load the StarCitizenService (Star Citizen API client).
+     */
+    private function starCitizenService(): StarCitizenService
+    {
+        return $this->starCitizenService ??= new StarCitizenService();
     }
 
     /**
@@ -128,6 +138,45 @@ class OrgController extends Controller
     }
 
     /**
+     * GET /api/org/check-slug — AJAX endpoint to verify a Star Citizen org slug.
+     *
+     * Checks both the Star Citizen API (does the org exist?) and the portal DB
+     * (is the slug already registered?). Returns JSON for the registration form's
+     * dynamic validation.
+     *
+     * Auth required (called from the registration page by an authenticated user).
+     */
+    public function checkSlug(): void
+    {
+        if (!$this->isAuthenticated()) {
+            $this->jsonResponse(['error' => 'unauthorized'], 401);
+        }
+
+        $slug = strtolower(trim((string)$this->getQuery('slug', '')));
+
+        if (!$this->orgService->validateSlug($slug)) {
+            $this->jsonResponse([
+                'exists'     => false,
+                'registered' => false,
+                'valid'      => false,
+                'name'       => null,
+            ]);
+        }
+
+        $registered = $this->orgService->slugExists($slug);
+
+        // Query the Star Citizen API to verify the org exists
+        $scCheck = $this->starCitizenService()->checkSlug($slug);
+
+        $this->jsonResponse([
+            'exists'     => $scCheck['exists'],
+            'registered' => $registered,
+            'valid'      => true,
+            'name'       => $scCheck['name'],
+        ]);
+    }
+
+    /**
      * POST /org/register — Process org registration.
      *
      * Only Discord OAuth users can submit. Portal admins are redirected away.
@@ -147,7 +196,7 @@ class OrgController extends Controller
         $slug = strtolower(trim($this->getPostString('slug')));
         $name = $this->getPostString('name');
 
-        // Validate slug
+        // Validate slug format
         if (!$this->orgService->validateSlug($slug)) {
             $this->addFlash('error', trans('org.slug_invalid'));
             $this->redirect('/org/register');
@@ -158,8 +207,19 @@ class OrgController extends Controller
             $this->redirect('/org/register');
         }
 
+        // Verify the org exists in the Star Citizen API
+        $scCheck = $this->starCitizenService()->checkSlug($slug);
+        if (!$scCheck['exists']) {
+            $this->addFlash('error', trans('org.slug_not_found'));
+            $this->redirect('/org/register');
+        }
+
+        // Use the org name from the Star Citizen API if the form field is empty
+        if ($name === '' && $scCheck['name'] !== null && $scCheck['name'] !== '') {
+            $name = $scCheck['name'];
+        }
         if ($name === '') {
-            $name = $slug; // fallback: use slug as name if empty
+            $name = $slug; // fallback: use slug as name if still empty
         }
 
         $this->storeFromDiscordUser($slug, $name);

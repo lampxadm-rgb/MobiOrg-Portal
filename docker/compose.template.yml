@@ -28,6 +28,8 @@ services:
       DB_PASSWORD: {DB_PASSWORD}
       # --- Identità org ---
       ORG_SLUG: {SLUG}
+      ORG_NAME: {ORG_NAME}
+      STAR_CITIZEN_API_ID: ${STAR_CITIZEN_API_ID:-}
       BASE_DOMAIN: {ORG_BASE_DOMAIN}
       ORG_DISCORD_GUILD_ID: {ORG_DISCORD_GUILD_ID}
       BOT_SECRET: {BOT_SECRET}

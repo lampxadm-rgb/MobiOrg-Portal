@@ -184,6 +184,7 @@ $routes = [
     'GET /orgs'         => [\App\Controller\OrgController::class, 'index'],
     'GET /org/register'  => [\App\Controller\OrgController::class, 'register'],
     'POST /org/register' => [\App\Controller\OrgController::class, 'store'],
+    'GET /api/org/check-slug' => [\App\Controller\OrgController::class, 'checkSlug'],
 
     // --- REGISTRATION TOKENS (portal admin only) ---
     'GET /admin/tokens'          => [\App\Controller\RegistrationTokenController::class, 'index'],

@@ -166,6 +166,10 @@ ORG_DISCORD_GUILD_ID=${ORG_DISCORD_GUILD_ID:-}
 PORTAL_URL=${PORTAL_URL:-}
 # ORG_SLUG: this org's slug (used in SSO consume request for org identity binding)
 ORG_SLUG=${ORG_SLUG:-}
+# ORG_NAME: the org's display name (from Star Citizen API at registration)
+ORG_NAME=${ORG_NAME:-}
+# STAR_CITIZEN_API_ID: API key for Star Citizen API (homepage generation, branding)
+STAR_CITIZEN_API_ID=${STAR_CITIZEN_API_ID:-}
 # BASE_DOMAIN: full public domain of this org instance ({slug}.{portal BASE_DOMAIN})
 BASE_DOMAIN=${BASE_DOMAIN:-}
 

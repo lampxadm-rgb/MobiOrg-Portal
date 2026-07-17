@@ -73,9 +73,10 @@ declare(strict_types=1);
                             style="text-transform: lowercase;"
                             oninput="this.value = this.value.toLowerCase();">
                         <div class="form-text"><?= htmlspecialchars(trans('org.slug_help')) ?></div>
+                        <div id="slug-status" class="form-text mt-1" role="status" aria-live="polite"></div>
                     </div>
 
-                    <div class="mb-4">
+                    <div class="mb-3">
                         <label for="name" class="form-label">
                             <?= htmlspecialchars(trans('org.field.name')) ?>
                         </label>
@@ -112,6 +113,11 @@ declare(strict_types=1);
                         <div class="form-text"><?= htmlspecialchars(trans('org.timezone_help')) ?></div>
                     </div>
 
+                    <div class="alert alert-warning py-2 mb-4" role="alert">
+                        <i class="bi bi-exclamation-triangle"></i>
+                        <?= htmlspecialchars(trans('org.slug_disclaimer')) ?>
+                    </div>
+
                     <div class="d-grid">
                         <button type="submit" class="btn btn-primary btn-lg">
                             <i class="bi bi-check-circle me-1"></i>
@@ -137,6 +143,74 @@ document.addEventListener('DOMContentLoaded', function() {
                 if (guildName) {
                     nameInput.value = guildName;
                 }
+            }
+        });
+    }
+
+    // --- Star Citizen slug verification (dynamic, on blur/mouseout) ---
+    const slugInput = document.getElementById('slug');
+    const slugStatus = document.getElementById('slug-status');
+    let slugCheckTimer = null;
+    let lastCheckedSlug = '';
+
+    if (slugInput && slugStatus) {
+        const checkSlug = function() {
+            const slug = slugInput.value.trim().toLowerCase();
+            if (slug === lastCheckedSlug) return;
+            if (slug.length < 3 || !/^[a-z0-9][a-z0-9-]{1,48}[a-z0-9]$/.test(slug)) {
+                slugStatus.innerHTML = '';
+                lastCheckedSlug = '';
+                return;
+            }
+            lastCheckedSlug = slug;
+
+            // Show spinner
+            slugStatus.innerHTML = '<span class="spinner-grow spinner-grow-sm text-primary me-1" role="status" aria-hidden="true"></span>' +
+                <?= json_encode(trans('org.slug_checking')) ?>;
+
+            fetch('/api/org/check-slug?slug=' + encodeURIComponent(slug), {
+                headers: { 'Accept': 'application/json' }
+            })
+            .then(function(r) { return r.json(); })
+            .then(function(data) {
+                if (!data.valid) {
+                    slugStatus.innerHTML = '<span class="text-danger"><i class="bi bi-x-circle"></i> ' +
+                        <?= json_encode(trans('org.slug_invalid')) ?> + '</span>';
+                    return;
+                }
+                if (!data.exists) {
+                    slugStatus.innerHTML = '<span class="text-danger"><i class="bi bi-x-circle"></i> ' +
+                        <?= json_encode(trans('org.slug_not_found')) ?> + '</span>';
+                    return;
+                }
+                if (data.registered) {
+                    slugStatus.innerHTML = '<span class="text-danger"><i class="bi bi-x-circle"></i> ' +
+                        <?= json_encode(trans('org.slug_already_registered')) ?> + '</span>';
+                    return;
+                }
+                // Slug available + org exists: pre-fill name if empty
+                var msg = <?= json_encode(trans('org.slug_available', ['name' => ':name'])) ?>;
+                if (data.name) {
+                    msg = msg.replace(':name', data.name);
+                    if (nameInput && nameInput.value === '') {
+                        nameInput.value = data.name;
+                    }
+                } else {
+                    msg = msg.replace(':name', slug);
+                }
+                slugStatus.innerHTML = '<span class="text-success"><i class="bi bi-check-circle"></i> ' + msg + '</span>';
+            })
+            .catch(function() {
+                slugStatus.innerHTML = '<span class="text-muted">' +
+                    <?= json_encode(trans('org.slug_checking')) ?> + '</span>';
+            });
+        };
+
+        slugInput.addEventListener('blur', checkSlug);
+        slugInput.addEventListener('mouseout', function() {
+            // Only trigger on mouseout if the field has been edited
+            if (slugInput.value.trim() !== lastCheckedSlug) {
+                checkSlug();
             }
         });
     }

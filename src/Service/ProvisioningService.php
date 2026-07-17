@@ -116,6 +116,12 @@ class ProvisioningService
         $this->orgService()->updateProvisioningState($orgId, 'active');
         $steps[] = ['step' => 'container_info', 'success' => true, 'message' => $ip . ':80'];
 
+        // 6b. Apply branding (logo + favicon) from Star Citizen API
+        // Best-effort: if the API is down or the download fails, provisioning
+        // continues without branding — the container still works.
+        $brandingResult = $this->applyBranding($org['slug']);
+        $steps[] = ['step' => 'branding', 'success' => $brandingResult['success'], 'message' => $brandingResult['message']];
+
         // 7. Expand TLS certificate
         $certResult = $this->expandCertificate($org['slug']);
         $steps[] = ['step' => 'certbot', 'success' => $certResult['success'], 'message' => $certResult['output']];
@@ -226,6 +232,7 @@ class ProvisioningService
         $guildId = (string)($org['discord_guild_id'] ?? '');
         $botSecret = $org['bot_secret'] ?? '';
         $orgTimezone = $org['timezone'] ?? 'Europe/Rome';
+        $orgName = $org['name'] ?? '';
 
         $baseDomain = $_ENV['BASE_DOMAIN'] ?? '';
         $redirectUri = 'https://' . $baseDomain . '/callback';
@@ -252,6 +259,7 @@ class ProvisioningService
             '{ORG_DISCORD_GUILD_ID}'  => $guildId,
             '{BOT_SECRET}'            => $botSecret,
             '{ORG_TIMEZONE}'          => $orgTimezone,
+            '{ORG_NAME}'              => $orgName,
             '{DISCORD_REDIRECT_URI}'  => $redirectUri,
             '{SSH_KEY_PATH}'          => $sshKeyPath,
             '{DOCKER_NETWORK}'        => $dockerNetwork,
@@ -354,6 +362,9 @@ class ProvisioningService
             'BASE_DOMAIN=' . $slug . '.' . $baseDomain,
             'BOT_SECRET=' . $botSecret,
             'DISCORD_GUILD_ID=' . $guildId,
+            'ORG_SLUG=' . $slug,
+            'ORG_NAME=' . $orgName,
+            'STAR_CITIZEN_API_ID=' . ($_ENV['STAR_CITIZEN_API_ID'] ?? ''),
             '',
             '# --- Bot HTTP API (multi-guild bot on dsc-net) ---',
             'DISCORD_BOT_HOST=' . ($_ENV['BOT_CONTAINER_HOST'] ?? 'bot'),
@@ -480,7 +491,15 @@ class ProvisioningService
     {
         $containerName = 'dsc-' . $slug;
         $cmd = sprintf('sudo docker restart %s 2>&1', escapeshellarg($containerName));
-        return $this->executeCommand($cmd);
+        $result = $this->executeCommand($cmd);
+
+        // Re-apply branding if the logo is missing (e.g. after volume recreation).
+        // Best-effort — does not fail the restart if the API is unavailable.
+        if ($result['success']) {
+            $this->ensureBranding($slug);
+        }
+
+        return $result;
     }
 
     /**
@@ -1112,6 +1131,145 @@ BASH;
         file_put_contents($path, $content);
 
         return $path;
+    }
+
+    // =========================================================================
+    // Branding (Star Citizen org logo + favicon)
+    // =========================================================================
+
+    /**
+     * Download org branding from the Star Citizen API and copy it into the
+     * container's public/uploads/ directory.
+     *
+     * Best-effort: returns a result array with success=false on any failure,
+     * but never throws — provisioning continues even if branding fails.
+     *
+     * Public so it can be called from restartContainer() to re-apply branding
+     * if the container volume was recreated.
+     *
+     * @param string $slug Org slug
+     * @return array{success: bool, message: string}
+     */
+    public function applyBranding(string $slug): array
+    {
+        $scService = new \App\Service\StarCitizenService();
+        $branding = $scService->downloadAndPrepareBranding($slug);
+
+        if ($branding['logo_path'] === null) {
+            return ['success' => false, 'message' => 'No logo downloaded (API unavailable or no image)'];
+        }
+
+        $containerName = 'dsc-' . $slug;
+        $results = [];
+
+        // Ensure the uploads directory exists inside the container
+        $mkdirCmd = sprintf(
+            'sudo docker exec %s mkdir -p /var/www/html/public/uploads/org 2>&1',
+            escapeshellarg($containerName)
+        );
+        $this->executeCommand($mkdirCmd);
+
+        // Copy logo as org_logo_{slug}.png
+        $logoRemotePath = '/var/www/html/public/uploads/org/org_logo_' . strtolower($slug) . '.png';
+        $logoCopy = $this->copyFileToContainer($slug, $branding['logo_path'], $logoRemotePath);
+        $results[] = 'logo:' . ($logoCopy['success'] ? 'ok' : 'fail');
+        @unlink($branding['logo_path']);
+
+        // Copy favicon.ico (if generated)
+        if ($branding['favicon_path'] !== null) {
+            $faviconRemotePath = '/var/www/html/public/favicon.ico';
+            $favCopy = $this->copyFileToContainer($slug, $branding['favicon_path'], $faviconRemotePath);
+            $results[] = 'favicon:' . ($favCopy['success'] ? 'ok' : 'fail');
+            @unlink($branding['favicon_path']);
+        }
+
+        return [
+            'success' => $logoCopy['success'],
+            'message' => implode(', ', $results),
+        ];
+    }
+
+    /**
+     * Ensure the container has its branding (logo + favicon).
+     *
+     * Checks if the logo file exists inside the container; if missing,
+     * re-downloads and copies it via applyBranding(). Best-effort: silently
+     * ignores failures (API down, container stopped, etc.).
+     *
+     * Called from restartContainer() to recover branding after volume
+     * recreation or if the initial provisioning branding step failed.
+     *
+     * @param string $slug Org slug
+     */
+    private function ensureBranding(string $slug): void
+    {
+        $containerName = 'dsc-' . $slug;
+        $logoPath = '/var/www/html/public/uploads/org/org_logo_' . strtolower($slug) . '.png';
+
+        // Check if the logo already exists in the container
+        $checkCmd = sprintf(
+            'sudo docker exec %s test -f %s 2>&1',
+            escapeshellarg($containerName),
+            escapeshellarg($logoPath)
+        );
+        $checkResult = $this->executeCommand($checkCmd);
+
+        if ($checkResult['success']) {
+            // Logo exists — nothing to do
+            return;
+        }
+
+        // Logo missing — re-apply branding (best-effort, ignore failures)
+        try {
+            $this->applyBranding($slug);
+        } catch (\Throwable $e) {
+            error_log('ensureBranding failed for ' . $slug . ': ' . $e->getMessage());
+        }
+    }
+
+    /**
+     * Copy a file from the portal host into a running container via docker cp.
+     *
+     * Uses the proven pattern from UexService: sudo docker cp + docker exec
+     * chown/chmod. The web user already has passwordless sudo docker access.
+     *
+     * @param string $slug       Org slug (container name = dsc-{slug})
+     * @param string $localPath  Local file path on the portal host
+     * @param string $remotePath Destination path inside the container
+     * @return array{success: bool, output: string}
+     */
+    private function copyFileToContainer(string $slug, string $localPath, string $remotePath): array
+    {
+        $containerName = 'dsc-' . $slug;
+
+        // 1. docker cp <local> <container>:<remote>
+        $copyCmd = sprintf(
+            'sudo docker cp %s %s:%s 2>&1',
+            escapeshellarg($localPath),
+            escapeshellarg($containerName),
+            escapeshellarg($remotePath)
+        );
+        $copyResult = $this->executeCommand($copyCmd);
+        if (!$copyResult['success']) {
+            return ['success' => false, 'output' => $copyResult['output']];
+        }
+
+        // 2. Fix ownership and permissions
+        $chownCmd = sprintf(
+            'sudo docker exec %s chown dsc:www-data %s 2>&1',
+            escapeshellarg($containerName),
+            escapeshellarg($remotePath)
+        );
+        $this->executeCommand($chownCmd);
+
+        $chmodCmd = sprintf(
+            'sudo docker exec %s chmod 664 %s 2>&1',
+            escapeshellarg($containerName),
+            escapeshellarg($remotePath)
+        );
+        $this->executeCommand($chmodCmd);
+
+        return ['success' => true, 'output' => 'copied'];
     }
 
     // =========================================================================
