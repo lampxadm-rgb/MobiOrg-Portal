@@ -31,6 +31,7 @@ class ProvisioningService
 {
     private ?OrgService $orgService;
     private ?Database $db;
+    private ?UexService $uexService = null;
 
     public function __construct(?OrgService $orgService = null, ?Database $db = null)
     {
@@ -121,6 +122,14 @@ class ProvisioningService
         // continues without branding — the container still works.
         $brandingResult = $this->applyBranding($org['slug']);
         $steps[] = ['step' => 'branding', 'success' => $brandingResult['success'], 'message' => $brandingResult['message']];
+
+        // 6c. Propagate UEX data (best-effort)
+        // Seeds the container's uex_* tables with data from the portal's uex_db.
+        // If the portal uex_db is empty (e.g. cron hasn't run yet), the tables
+        // stay empty until the daily cron populates them. Does NOT fail
+        // provisioning if UEX propagation fails — matches branding behavior.
+        $uexResult = $this->uexService()->propagateToContainer($org['slug']);
+        $steps[] = ['step' => 'uex', 'success' => $uexResult['success'], 'message' => $uexResult['message']];
 
         // 7. Expand TLS certificate
         $certResult = $this->expandCertificate($org['slug']);
@@ -678,6 +687,181 @@ BASH;
             "/tmp/dsc-rebuild-{$slug}.log",
             "/tmp/dsc-rebuild-{$slug}.pid",
             "/tmp/dsc-rebuild-{$slug}.sh",
+        ];
+        foreach ($files as $file) {
+            if (is_file($file)) {
+                @unlink($file);
+            }
+        }
+    }
+
+    // =========================================================================
+    // Async provisioning (mirrors rebuildImage() pattern)
+    // =========================================================================
+
+    /**
+     * Launch provisioning asynchronously for an org.
+     *
+     * Mirrors rebuildImage(): writes a background shell script that calls
+     * the PHP CLI entry point (bin/provision_org.php), launches it via nohup,
+     * and returns immediately. The background process runs the full
+     * synchronous provision() flow and writes status to
+     * /tmp/dsc-provision-{slug}.status.
+     *
+     * Lock guard: rejects if provisioning is already running for this org.
+     *
+     * @param int $orgId Org ID
+     * @return array{success: bool, output: string, exit_code: int}
+     */
+    public function provisionAsync(int $orgId): array
+    {
+        $org = $this->orgService()->getOrgById($orgId);
+        if ($org === null) {
+            return [
+                'success'   => false,
+                'output'    => trans('org.errors.not_found'),
+                'exit_code' => 1,
+            ];
+        }
+
+        $slug     = $org['slug'];
+        $binPath  = $this->getProjectRoot() . '/bin/provision_org.php';
+        $logFile  = "/tmp/dsc-provision-{$slug}.log";
+        $statusFile = "/tmp/dsc-provision-{$slug}.status";
+        $pidFile  = "/tmp/dsc-provision-{$slug}.pid";
+        $scriptFile = "/tmp/dsc-provision-{$slug}.sh";
+
+        // Lock guard: reject if provisioning is already in progress
+        $currentStatus = $this->getProvisionStatus($slug);
+        if ($currentStatus['status'] === 'running') {
+            return [
+                'success'   => false,
+                'output'    => trans('org.provision_already_running'),
+                'exit_code' => 1,
+            ];
+        }
+
+        // Write a small wrapper script that runs the PHP CLI entry point
+        $script = <<<BASH
+#!/bin/bash
+echo "running" > "{$statusFile}"
+echo \$\$ > "{$pidFile}"
+echo "=== Provisioning started at \$(date) for org {$slug} (ID {$orgId}) ===" > "{$logFile}"
+echo "" >> "{$logFile}"
+
+php {$binPath} {$orgId} >> "{$logFile}" 2>&1
+PROVISION_EXIT=\$?
+
+echo "" >> "{$logFile}"
+echo "=== Provisioning finished at \$(date) (exit_code=\$PROVISION_EXIT) ===" >> "{$logFile}"
+if [ \$PROVISION_EXIT -eq 0 ]; then
+    echo "success" > "{$statusFile}"
+else
+    echo "failed" > "{$statusFile}"
+fi
+BASH;
+
+        file_put_contents($scriptFile, $script);
+        chmod($scriptFile, 0755);
+
+        // Launch in background with nohup — detaches from PHP process
+        $cmd = sprintf('nohup %s > /dev/null 2>&1 &', escapeshellarg($scriptFile));
+        $this->executeCommand($cmd);
+
+        return [
+            'success'   => true, // means "started successfully", not "provisioning completed"
+            'output'    => "Provisioning started in background. Log: {$logFile}",
+            'exit_code' => 0,
+        ];
+    }
+
+    /**
+     * Read the provisioning status for an org.
+     *
+     * Checks /tmp/dsc-provision-{slug}.status and the PID file. If the status
+     * is "running" but the PID process is no longer alive (stale), the status
+     * is treated as "failed" and the status file is updated.
+     *
+     * @param string $slug Org slug
+     * @return array{status: string, log: string}
+     */
+    public function getProvisionStatus(string $slug): array
+    {
+        $statusFile = "/tmp/dsc-provision-{$slug}.status";
+        $pidFile    = "/tmp/dsc-provision-{$slug}.pid";
+        $logFile    = "/tmp/dsc-provision-{$slug}.log";
+
+        if (!is_file($statusFile)) {
+            return ['status' => 'none', 'log' => ''];
+        }
+
+        $status = trim((string)file_get_contents($statusFile));
+
+        // Stale PID check: if status is "running" but the process is dead, mark as failed
+        if ($status === 'running' && is_file($pidFile)) {
+            $pid = (int)trim((string)file_get_contents($pidFile));
+            if ($pid > 0) {
+                $checkCmd = sprintf('kill -0 %d 2>&1', $pid);
+                $checkResult = $this->executeCommand($checkCmd);
+                if ($checkResult['exit_code'] !== 0) {
+                    file_put_contents($statusFile, "failed\n");
+                    $status = 'failed';
+                }
+            }
+        }
+
+        $logTail = '';
+        if (is_file($logFile)) {
+            $logContent = file_get_contents($logFile);
+            if ($logContent !== false) {
+                $lines = explode("\n", $logContent);
+                $tailLines = array_slice($lines, -100);
+                $logTail = implode("\n", $tailLines);
+            }
+        }
+
+        return ['status' => $status, 'log' => $logTail];
+    }
+
+    /**
+     * Read the provisioning log file for an org (used by the logs tab).
+     *
+     * @param string $slug Org slug
+     * @param int $lines Number of lines to tail (default 100, max 500)
+     * @return array{success: bool, output: string}
+     */
+    public function getProvisionLog(string $slug, int $lines = 100): array
+    {
+        $lines = max(1, min($lines, 500));
+        $logFile = "/tmp/dsc-provision-{$slug}.log";
+
+        if (!is_file($logFile)) {
+            return ['success' => true, 'output' => ''];
+        }
+
+        $content = file_get_contents($logFile);
+        if ($content === false) {
+            return ['success' => false, 'output' => 'Failed to read log file'];
+        }
+
+        $allLines = explode("\n", $content);
+        $tailLines = array_slice($allLines, -$lines);
+        return ['success' => true, 'output' => implode("\n", $tailLines)];
+    }
+
+    /**
+     * Clear provisioning status files for an org (cleanup after completion).
+     *
+     * @param string $slug Org slug
+     * @return void
+     */
+    public function clearProvisionStatus(string $slug): void
+    {
+        $files = [
+            "/tmp/dsc-provision-{$slug}.status",
+            "/tmp/dsc-provision-{$slug}.log",
+            "/tmp/dsc-provision-{$slug}.pid",
+            "/tmp/dsc-provision-{$slug}.sh",
         ];
         foreach ($files as $file) {
             if (is_file($file)) {
@@ -1318,6 +1502,14 @@ BASH;
     private function orgService(): OrgService
     {
         return $this->orgService ??= new OrgService($this->db());
+    }
+
+    /**
+     * Lazy-load the UexService (avoids UEX DB dependency in tests).
+     */
+    private function uexService(): UexService
+    {
+        return $this->uexService ??= new UexService();
     }
 
     private function db(): Database

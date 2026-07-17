@@ -300,7 +300,21 @@ class OrgController extends Controller
                 );
             }
 
-            $this->addFlash('success', trans('org.created', ['name' => $guildName]));
+            // Auto-provision: launch provisioning asynchronously in the background.
+            // The user is redirected to the org detail page where they can see
+            // the provisioning progress via HTMX polling.
+            $provResult = $this->provisioningService()->provisionAsync($orgId);
+            if ($provResult['success']) {
+                $this->addFlash('success', trans('org.created', ['name' => $guildName]));
+                $this->addFlash('info', trans('org.provision_started'));
+            } else {
+                // Registration succeeded but auto-provisioning failed to start.
+                // The org is created — a portal admin can provision manually.
+                $this->addFlash('success', trans('org.created', ['name' => $guildName]));
+                $this->addFlash('warning', trans('org.provision_failed', ['error' => $provResult['output']]));
+                error_log('Auto-provisioning failed to start for org ' . $orgId . ': ' . $provResult['output']);
+            }
+
             $this->redirect('/org/' . $orgId);
         } catch (\Throwable $e) {
             error_log('Org registration failed (discord user): ' . $e->getMessage());
@@ -328,8 +342,9 @@ class OrgController extends Controller
     /**
      * GET /org/{id} — Show org details.
      *
-     * Portal admin: full access, sees complete bot_secret.
-     * Discord org admin: access only if they are an admin of this org; sees masked bot_secret.
+     * Portal admin: full access; sees Container Info card (Container/Last Build/Last Restart/Database).
+     * Discord org admin: access only if they are an admin of this org; sees only general org info.
+     * (Fase 9b) bot_secret is no longer displayed to anyone — neither org admin (was masked) nor portal admin (was full).
      */
     public function show(int $id): void
     {
@@ -356,6 +371,9 @@ class OrgController extends Controller
         // Check rebuild status for auto-resume polling on page load
         $rebuildStatus = $this->provisioningService()->getRebuildStatus($org['slug'] ?? '');
 
+        // Check provision status for auto-resume polling on page load
+        $provisionStatus = $this->provisioningService()->getProvisionStatus($org['slug'] ?? '');
+
         // Container creation timestamp (last time the container was recreated)
         $containerCreatedAt = $this->provisioningService()->getContainerCreatedAt($org['slug'] ?? '');
 
@@ -369,6 +387,7 @@ class OrgController extends Controller
             'isPortalAdmin'      => $isPortal,
             'rebuildStatus'      => $rebuildStatus['status'],
             'rebuildLog'         => $rebuildStatus['log'],
+            'provisionStatus'    => $provisionStatus['status'],
             'containerCreatedAt' => $containerCreatedAt,
             'containerStartedAt' => $containerStartedAt,
         ]);
@@ -439,9 +458,10 @@ class OrgController extends Controller
         }
 
         $this->renderPartial('orgs/_bot_status', [
-            'state'         => $state,
-            'botInviteUrl'  => $botInviteUrl,
-            'isPortalAdmin' => $isPortal,
+            'state'             => $state,
+            'botInviteUrl'      => $botInviteUrl,
+            'isPortalAdmin'     => $isPortal,
+            'provisioningState' => $org['provisioning_state'] ?? 'queued',
         ]);
     }
 
@@ -514,13 +534,30 @@ class OrgController extends Controller
             $this->redirect('/orgs');
         }
 
-        $result = $this->provisioningService()->provision($id);
+        // Launch provisioning asynchronously (mirrors rebuild() pattern)
+        $result = $this->provisioningService()->provisionAsync($id);
 
         if ($result['success']) {
-            $this->addFlash('success', trans('org.provision_success'));
+            if ($this->isHtmx()) {
+                // HTMX: render the polling status partial (replaces the button area)
+                $provStatus = $this->provisioningService()->getProvisionStatus($org['slug']);
+                $this->renderPartial('orgs/_provision_status', [
+                    'status' => $provStatus['status'],
+                    'orgId'  => $id,
+                ]);
+                return;
+            }
+            $this->addFlash('success', trans('org.provision_started'));
         } else {
-            $this->addFlash('error', trans('org.provision_failed', ['error' => $result['message']]));
-            error_log('Provisioning failed for org ' . $id . ': ' . $result['message']);
+            if ($this->isHtmx()) {
+                $this->renderPartial('orgs/_provision_status', [
+                    'status' => 'failed',
+                    'orgId'  => $id,
+                ]);
+                return;
+            }
+            $this->addFlash('error', trans('org.provision_failed', ['error' => $result['output']]));
+            error_log('Provisioning failed to start for org ' . $id . ': ' . $result['output']);
         }
 
         $this->redirect('/org/' . $id);
@@ -540,7 +577,8 @@ class OrgController extends Controller
      * GET /org/{id}/logs — View container logs (HTMX partial, portal admin only).
      *
      * Supported types: docker (container stdout), error (Apache error log),
-     * access (Apache access log), rebuild (rebuild output from /tmp/dsc-rebuild-{slug}.log).
+     * access (Apache access log), rebuild (rebuild output from /tmp/dsc-rebuild-{slug}.log),
+     * provision (provisioning output from /tmp/dsc-provision-{slug}.log).
      */
     public function logs(int $id): void
     {
@@ -560,6 +598,18 @@ class OrgController extends Controller
         // (the rebuild log file persists in /tmp/)
         if ($type === 'rebuild') {
             $result = $this->provisioningService()->getRebuildLog($slug, $lines);
+            $this->renderPartial('orgs/_logs', [
+                'logs'    => $result['output'],
+                'success' => $result['success'],
+                'error'   => null,
+            ]);
+            return;
+        }
+
+        // Provision logs are available even if container is not currently active
+        // (the provision log file persists in /tmp/)
+        if ($type === 'provision') {
+            $result = $this->provisioningService()->getProvisionLog($slug, $lines);
             $this->renderPartial('orgs/_logs', [
                 'logs'    => $result['output'],
                 'success' => $result['success'],
@@ -685,9 +735,9 @@ class OrgController extends Controller
     /**
      * GET /org/{id}/rebuild-status — Poll rebuild status (HTMX partial, portal admin only).
      *
-     * Returns the current rebuild status + log tail. The partial auto-polls
-     * every 3s while status is "running" and stops when it becomes
-     * "success" or "failed".
+     * Returns the current rebuild status. The partial auto-polls every 3s
+     * while status is "running" and stops when it becomes "success" or "failed".
+     * Log output is available via the "Rebuild" tab in the Container Logs section.
      */
     public function rebuildStatus(int $id): void
     {
@@ -703,7 +753,41 @@ class OrgController extends Controller
 
         $this->renderPartial('orgs/_rebuild_status', [
             'status' => $rebuildStatus['status'],
-            'log'    => $rebuildStatus['log'],
+            'orgId'  => $id,
+            'orgId'  => $id,
+        ]);
+    }
+
+    /**
+     * GET /org/{id}/provision-status — Poll provisioning status (HTMX partial).
+     *
+     * Returns the current provisioning status. The partial auto-polls every 3s
+     * while status is "running" and stops when it becomes "success" or "failed".
+     *
+     * Visible to both portal admins and org admins (same auth as show()).
+     */
+    public function provisionStatus(int $id): void
+    {
+        if (!$this->isAuthenticated()) {
+            $this->redirect('/login');
+        }
+
+        $org = $this->orgService->getOrgById($id);
+        if ($org === null) {
+            $this->addFlash('error', trans('org.errors.not_found'));
+            $this->redirect('/orgs');
+        }
+
+        $isPortal = $this->isPortalAdmin();
+        if (!$isPortal && !$this->isOrgAdmin($id)) {
+            $this->addFlash('error', trans('org.errors.no_access'));
+            $this->redirect('/orgs');
+        }
+
+        $provStatus = $this->provisioningService()->getProvisionStatus($org['slug']);
+
+        $this->renderPartial('orgs/_provision_status', [
+            'status' => $provStatus['status'],
             'orgId'  => $id,
         ]);
     }

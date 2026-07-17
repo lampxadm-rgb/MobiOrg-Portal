@@ -279,6 +279,11 @@ $dynamicRoutes = [
         \App\Controller\OrgController::class, 'rebuildStatus',
         fn($m) => [(int)$m[1]],
     ],
+    // GET /org/{id}/provision-status — poll provisioning status (HTMX partial)
+    '#^GET /org/(\d+)/provision-status$#' => [
+        \App\Controller\OrgController::class, 'provisionStatus',
+        fn($m) => [(int)$m[1]],
+    ],
     // POST /org/{id}/deprovision
     '#^POST /org/(\d+)/deprovision$#' => [
         \App\Controller\OrgController::class, 'deprovision',

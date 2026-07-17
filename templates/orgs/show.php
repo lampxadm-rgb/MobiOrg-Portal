@@ -27,15 +27,6 @@ $provClass = [
     'failed'       => 'text-bg-danger',
 ][$prov] ?? 'text-bg-secondary';
 
-// Mask the bot_secret for org admins (show first 8 chars + •••)
-$botSecret = $org['bot_secret'] ?? '';
-if ($isPortalAdmin) {
-    $secretDisplay = $botSecret;
-} else {
-    $secretDisplay = strlen($botSecret) > 8
-        ? substr($botSecret, 0, 8) . str_repeat('•', 12)
-        : trans('org.secret_masked');
-}
 ?>
 <div class="d-flex justify-content-between align-items-center mb-4">
     <h1 class="mb-0">
@@ -103,96 +94,6 @@ if ($isPortalAdmin) {
                             </td>
                         </tr>
                         <tr>
-                            <th class="text-muted"><?= htmlspecialchars(trans('org.field.container')) ?></th>
-                            <td>
-                                <?= htmlspecialchars($org['container_name'] ?? '') ?>
-                                <?php if (!empty($org['internal_host'])): ?>
-                                    <span class="text-muted small">
-                                        (<?= htmlspecialchars($org['internal_host']) ?>:<?= (int)($org['internal_port'] ?? 80) ?>)
-                                    </span>
-                                <?php endif; ?>
-                            </td>
-                        </tr>
-                        <tr>
-                            <th class="text-muted">
-                                <i class="bi bi-hammer"></i>
-                                <?= htmlspecialchars(trans('org.field.last_build')) ?>
-                            </th>
-                            <td>
-                                <?php
-                                $lastBuildDisplay = trans('org.not_available');
-                                if (!empty($containerCreatedAt)) {
-                                    try {
-                                        // Docker {{.Created}} is ISO 8601 with nanoseconds
-                                        // and a trailing Z (e.g. 2026-07-13T15:42:19.123456789Z).
-                                        // Strip the fractional seconds to get a parseable RFC 3339 timestamp.
-                                        $normalized = preg_replace('/\.\d+/', '', $containerCreatedAt);
-                                        $dt = new \DateTimeImmutable($normalized);
-                                        $lastBuildDisplay = $dt->format('Y-m-d H:i:s');
-                                    } catch (\Throwable $e) {
-                                        $lastBuildDisplay = (string) $containerCreatedAt;
-                                    }
-                                }
-                                ?>
-                                <?php if (!empty($containerCreatedAt)): ?>
-                                    <?= htmlspecialchars($lastBuildDisplay) ?>
-                                <?php else: ?>
-                                    <span class="text-muted"><?= htmlspecialchars($lastBuildDisplay) ?></span>
-                                <?php endif; ?>
-                            </td>
-                        </tr>
-                        <tr>
-                            <th class="text-muted">
-                                <i class="bi bi-arrow-clockwise"></i>
-                                <?= htmlspecialchars(trans('org.field.last_restart')) ?>
-                            </th>
-                            <td>
-                                <?php
-                                $lastRestartDisplay = trans('org.not_available');
-                                if (!empty($containerStartedAt)) {
-                                    try {
-                                        // Docker {{.State.StartedAt}} is ISO 8601 with nanoseconds
-                                        // and a trailing Z (e.g. 2026-07-13T15:42:19.123456789Z).
-                                        // Strip the fractional seconds to get a parseable RFC 3339 timestamp.
-                                        $normalized = preg_replace('/\.\d+/', '', $containerStartedAt);
-                                        $dt = new \DateTimeImmutable($normalized);
-                                        $lastRestartDisplay = $dt->format('Y-m-d H:i:s');
-                                    } catch (\Throwable $e) {
-                                        $lastRestartDisplay = (string) $containerStartedAt;
-                                    }
-                                }
-                                ?>
-                                <?php if (!empty($containerStartedAt)): ?>
-                                    <?= htmlspecialchars($lastRestartDisplay) ?>
-                                <?php else: ?>
-                                    <span class="text-muted"><?= htmlspecialchars($lastRestartDisplay) ?></span>
-                                <?php endif; ?>
-                            </td>
-                        </tr>
-                        <tr>
-                            <th class="text-muted"><?= htmlspecialchars(trans('org.field.db_name')) ?></th>
-                            <td><code><?= htmlspecialchars($org['db_name'] ?? '') ?></code></td>
-                        </tr>
-                        <tr>
-                            <th class="text-muted"><?= htmlspecialchars(trans('org.field.bot_secret')) ?></th>
-                            <td>
-                                <?php if ($isPortalAdmin): ?>
-                                    <div class="input-group" style="max-width: 500px;">
-                                        <input type="text" class="form-control form-control-sm font-monospace"
-                                            id="botSecret" value="<?= htmlspecialchars($botSecret) ?>" readonly>
-                                        <button class="btn btn-outline-secondary btn-sm" type="button"
-                                            onclick="copySecret()">
-                                            <i class="bi bi-clipboard"></i>
-                                            <?= htmlspecialchars(trans('org.copy_secret')) ?>
-                                        </button>
-                                    </div>
-                                <?php else: ?>
-                                    <code><?= htmlspecialchars($secretDisplay) ?></code>
-                                    <span class="text-muted small ms-2"><?= htmlspecialchars(trans('org.secret_masked')) ?></span>
-                                <?php endif; ?>
-                            </td>
-                        </tr>
-                        <tr>
                             <th class="text-muted"><?= htmlspecialchars(trans('org.field.created_at')) ?></th>
                             <td><?= htmlspecialchars((string)($org['created_at'] ?? '')) ?></td>
                         </tr>
@@ -204,6 +105,34 @@ if ($isPortalAdmin) {
                 </table>
             </div>
         </div>
+
+        <?php if ($prov === 'queued' || $prov === 'provisioning' || ($provisionStatus ?? 'none') === 'running'): ?>
+        <!-- Provisioning status (visible to all — portal admin + org admin) -->
+        <div class="card mb-4">
+            <div class="card-header">
+                <h5 class="mb-0">
+                    <i class="bi bi-hdd-network"></i>
+                    <?= htmlspecialchars(trans('org.field.provisioning')) ?>
+                </h5>
+            </div>
+            <div class="card-body">
+                <?php if (($provisionStatus ?? 'none') === 'running'): ?>
+                    <?php (function() use ($provisionStatus, $org) {
+                        $status = $provisionStatus;
+                        $orgId = (int)$org['id'];
+                        require __DIR__ . '/_provision_status.php';
+                    })(); ?>
+                <?php else: ?>
+                    <div hx-get="/org/<?= (int)$org['id'] ?>/provision-status" hx-trigger="load" hx-swap="innerHTML">
+                        <div class="text-center py-3">
+                            <div class="spinner-grow spinner-grow-sm text-primary" role="status"></div>
+                            <p class="text-muted small mt-2"><?= htmlspecialchars(trans('common.loading')) ?></p>
+                        </div>
+                    </div>
+                <?php endif; ?>
+            </div>
+        </div>
+        <?php endif; ?>
 
         <?php if ($isPortalAdmin && $prov === 'active'): ?>
             <!-- Container Logs (HTMX lazy load) -->
@@ -241,6 +170,12 @@ if ($isPortalAdmin) {
                                 hx-get="/org/<?= (int)$org['id'] ?>/logs?type=rebuild&lines=100"
                                 hx-target="#org-logs" hx-swap="innerHTML">
                                 Rebuild
+                            </button>
+                            <button type="button" class="btn btn-outline-secondary"
+                                data-type="provision"
+                                hx-get="/org/<?= (int)$org['id'] ?>/logs?type=provision&lines=100"
+                                hx-target="#org-logs" hx-swap="innerHTML">
+                                Provision
                             </button>
                         </div>
                         <div class="btn-group btn-group-sm" id="log-lines-group">
@@ -380,24 +315,47 @@ if ($isPortalAdmin) {
                         </button>
                     </form>
                     <?php if ($prov !== 'active'): ?>
-                        <form method="POST" action="/org/<?= (int)$org['id'] ?>/provision">
-                            <?= csrf_field() ?>
-                            <button type="submit" class="btn btn-outline-info w-100"
-                                onclick="this.disabled=true; this.form.submit();">
-                                <span class="spinner-grow spinner-grow-sm d-none"></span>
-                                <i class="bi bi-hdd-network"></i>
-                                <?= htmlspecialchars(trans('org.provision')) ?>
-                            </button>
-                        </form>
+                        <div id="provision-button-area">
+                        <?php if (($provisionStatus ?? 'none') === 'running'): ?>
+                            <?php (function() use ($provisionStatus, $org) {
+                                $status = $provisionStatus;
+                                $orgId = (int)$org['id'];
+                                require __DIR__ . '/_provision_status.php';
+                            })(); ?>
+                        <?php else: ?>
+                            <form method="POST" action="/org/<?= (int)$org['id'] ?>/provision"
+                                hx-post="/org/<?= (int)$org['id'] ?>/provision"
+                                hx-target="#provision-button-area"
+                                hx-swap="innerHTML">
+                                <?= csrf_field() ?>
+                                <button type="submit" class="btn btn-outline-info w-100">
+                                    <i class="bi bi-hdd-network"></i>
+                                    <?= htmlspecialchars(trans('org.provision')) ?>
+                                </button>
+                            </form>
+                        <?php endif; ?>
+                        </div>
                     <?php else: ?>
-                        <form method="POST" action="/org/<?= (int)$org['id'] ?>/reprovision">
-                            <?= csrf_field() ?>
-                            <button type="submit" class="btn btn-outline-info w-100"
-                                onclick="this.disabled=true; this.form.submit();">
-                                <i class="bi bi-arrow-repeat"></i>
-                                <?= htmlspecialchars(trans('org.reprovision')) ?>
-                            </button>
-                        </form>
+                        <div id="provision-button-area">
+                        <?php if (($provisionStatus ?? 'none') === 'running'): ?>
+                            <?php (function() use ($provisionStatus, $org) {
+                                $status = $provisionStatus;
+                                $orgId = (int)$org['id'];
+                                require __DIR__ . '/_provision_status.php';
+                            })(); ?>
+                        <?php else: ?>
+                            <form method="POST" action="/org/<?= (int)$org['id'] ?>/reprovision"
+                                hx-post="/org/<?= (int)$org['id'] ?>/reprovision"
+                                hx-target="#provision-button-area"
+                                hx-swap="innerHTML">
+                                <?= csrf_field() ?>
+                                <button type="submit" class="btn btn-outline-info w-100">
+                                    <i class="bi bi-arrow-repeat"></i>
+                                    <?= htmlspecialchars(trans('org.reprovision')) ?>
+                                </button>
+                            </form>
+                        <?php endif; ?>
+                        </div>
                     <?php endif; ?>
                     <?php if ($prov === 'active'): ?>
                         <!-- Restart Container (lighter than reprovision: git pull + .env + composer, no recreate) -->
@@ -412,9 +370,8 @@ if ($isPortalAdmin) {
                         <!-- Rebuild Image (rebuilds Docker image + recreates container; volumes preserved) -->
                         <div id="rebuild-button-area">
                         <?php if (($rebuildStatus ?? 'none') === 'running'): ?>
-                            <?php (function() use ($rebuildStatus, $rebuildLog, $org) {
+                            <?php (function() use ($rebuildStatus, $org) {
                                 $status = $rebuildStatus;
-                                $log = $rebuildLog ?? '';
                                 $orgId = (int)$org['id'];
                                 require __DIR__ . '/_rebuild_status.php';
                             })(); ?>
@@ -469,12 +426,79 @@ if ($isPortalAdmin) {
                 </div>
                 <div class="card-body">
                     <?php if (!empty($org['internal_host'])): ?>
-                        <p class="mb-1">
-                            <code><?= htmlspecialchars($org['internal_host']) ?>:<?= (int)($org['internal_port'] ?? 80) ?></code>
-                        </p>
-                        <p class="text-muted small mb-0">
-                            <?= htmlspecialchars($org['container_name'] ?? '') ?>
-                        </p>
+                        <table class="table table-borderless table-sm mb-0">
+                            <tbody>
+                                <tr>
+                                    <th class="text-muted" style="width: 45%;"><?= htmlspecialchars(trans('org.field.container')) ?></th>
+                                    <td>
+                                        <?= htmlspecialchars($org['container_name'] ?? '') ?>
+                                        <span class="text-muted small d-block">
+                                            <?= htmlspecialchars($org['internal_host']) ?>:<?= (int)($org['internal_port'] ?? 80) ?>
+                                        </span>
+                                    </td>
+                                </tr>
+                                <tr>
+                                    <th class="text-muted">
+                                        <i class="bi bi-hammer"></i>
+                                        <?= htmlspecialchars(trans('org.field.last_build')) ?>
+                                    </th>
+                                    <td>
+                                        <?php
+                                        $lastBuildDisplay = trans('org.not_available');
+                                        if (!empty($containerCreatedAt)) {
+                                            try {
+                                                // Docker {{.Created}} is ISO 8601 with nanoseconds
+                                                // and a trailing Z (e.g. 2026-07-13T15:42:19.123456789Z).
+                                                // Strip the fractional seconds to get a parseable RFC 3339 timestamp.
+                                                $normalized = preg_replace('/\.\d+/', '', $containerCreatedAt);
+                                                $dt = new \DateTimeImmutable($normalized);
+                                                $lastBuildDisplay = $dt->format('Y-m-d H:i:s');
+                                            } catch (\Throwable $e) {
+                                                $lastBuildDisplay = (string) $containerCreatedAt;
+                                            }
+                                        }
+                                        ?>
+                                        <?php if (!empty($containerCreatedAt)): ?>
+                                            <?= htmlspecialchars($lastBuildDisplay) ?>
+                                        <?php else: ?>
+                                            <span class="text-muted"><?= htmlspecialchars($lastBuildDisplay) ?></span>
+                                        <?php endif; ?>
+                                    </td>
+                                </tr>
+                                <tr>
+                                    <th class="text-muted">
+                                        <i class="bi bi-arrow-clockwise"></i>
+                                        <?= htmlspecialchars(trans('org.field.last_restart')) ?>
+                                    </th>
+                                    <td>
+                                        <?php
+                                        $lastRestartDisplay = trans('org.not_available');
+                                        if (!empty($containerStartedAt)) {
+                                            try {
+                                                // Docker {{.State.StartedAt}} is ISO 8601 with nanoseconds
+                                                // and a trailing Z (e.g. 2026-07-13T15:42:19.123456789Z).
+                                                // Strip the fractional seconds to get a parseable RFC 3339 timestamp.
+                                                $normalized = preg_replace('/\.\d+/', '', $containerStartedAt);
+                                                $dt = new \DateTimeImmutable($normalized);
+                                                $lastRestartDisplay = $dt->format('Y-m-d H:i:s');
+                                            } catch (\Throwable $e) {
+                                                $lastRestartDisplay = (string) $containerStartedAt;
+                                            }
+                                        }
+                                        ?>
+                                        <?php if (!empty($containerStartedAt)): ?>
+                                            <?= htmlspecialchars($lastRestartDisplay) ?>
+                                        <?php else: ?>
+                                            <span class="text-muted"><?= htmlspecialchars($lastRestartDisplay) ?></span>
+                                        <?php endif; ?>
+                                    </td>
+                                </tr>
+                                <tr>
+                                    <th class="text-muted"><?= htmlspecialchars(trans('org.field.db_name')) ?></th>
+                                    <td><code><?= htmlspecialchars($org['db_name'] ?? '') ?></code></td>
+                                </tr>
+                            </tbody>
+                        </table>
                     <?php else: ?>
                         <p class="text-muted small mb-0">
                             <i class="bi bi-x-circle"></i>
@@ -487,14 +511,3 @@ if ($isPortalAdmin) {
     </div>
 </div>
 
-<script>
-function copySecret() {
-    const input = document.getElementById('botSecret');
-    if (!input) return;
-    input.select();
-    input.setSelectionRange(0, 99999);
-    navigator.clipboard.writeText(input.value).then(function() {
-        // Optional: could show a toast here
-    });
-}
-</script>
