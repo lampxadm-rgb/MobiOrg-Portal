@@ -294,6 +294,16 @@ $dynamicRoutes = [
         \App\Controller\OrgController::class, 'delete',
         fn($m) => [(int)$m[1]],
     ],
+    // POST /org/{id}/admins/add — add an org admin (org admin or portal admin)
+    '#^POST /org/(\d+)/admins/add$#' => [
+        \App\Controller\OrgController::class, 'addAdmin',
+        fn($m) => [(int)$m[1]],
+    ],
+    // POST /org/{id}/admins/{discordId}/remove — remove an org admin
+    '#^POST /org/(\d+)/admins/(\d+)/remove$#' => [
+        \App\Controller\OrgController::class, 'removeAdmin',
+        fn($m) => [(int)$m[1], (int)$m[2]],
+    ],
     // POST /admin/tokens/{id}/delete — delete a registration token
     '#^POST /admin/tokens/(\d+)/delete$#' => [
         \App\Controller\RegistrationTokenController::class, 'delete',

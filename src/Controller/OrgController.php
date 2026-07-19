@@ -368,6 +368,16 @@ class OrgController extends Controller
 
         $admins = $this->orgService->getOrgAdmins($id);
 
+        // Count owners so the template can hide the "Remove" button for the
+        // last owner (OrgService also enforces this server-side, but hiding
+        // the button improves UX).
+        $ownerCount = 0;
+        foreach ($admins as $a) {
+            if ($a['role'] === 'owner') {
+                $ownerCount++;
+            }
+        }
+
         // Check rebuild status for auto-resume polling on page load
         $rebuildStatus = $this->provisioningService()->getRebuildStatus($org['slug'] ?? '');
 
@@ -384,6 +394,7 @@ class OrgController extends Controller
             'pageTitle'         => trans('org.detail'),
             'org'                => $org,
             'admins'             => $admins,
+            'ownerCount'         => $ownerCount,
             'isPortalAdmin'      => $isPortal,
             'rebuildStatus'      => $rebuildStatus['status'],
             'rebuildLog'         => $rebuildStatus['log'],
@@ -836,6 +847,219 @@ class OrgController extends Controller
         $this->orgService->deleteOrg($id);
         $this->addFlash('success', trans('org.deleted'));
         $this->redirect('/orgs');
+    }
+
+    /**
+     * POST /org/{id}/admins/add — Add a new org admin (org admin or portal admin).
+     *
+     * Accepts a single "query" field that is either:
+     *   - a numeric Discord user ID (used directly), OR
+     *   - a textual Discord name (resolved against the guild member list via
+     *     the bot's GET /members endpoint).
+     *
+     * The target Discord user MUST be an owner or an admin of the org's
+     * Discord guild — verified by calling the bot's GET /members/{user_id}
+     * endpoint with the org's bot_secret. If the bot is unreachable, the
+     * operation is refused (fail-closed).
+     *
+     * The role ('owner' or 'admin') is chosen via a select field. If the
+     * target is already an org_admin, their role/name is updated (upsert).
+     *
+     * HTMX-aware: renders the _admins partial on success; redirects with a
+     * flash on error or for non-HTMX clients.
+     */
+    public function addAdmin(int $id): void
+    {
+        if (!$this->isAuthenticated()) {
+            $this->redirect('/login');
+        }
+
+        $org = $this->orgService->getOrgById($id);
+        if ($org === null) {
+            $this->addFlash('error', trans('org.errors.not_found'));
+            $this->redirect('/orgs');
+        }
+
+        $this->requireOrgAccess($id);
+
+        $query = trim($this->getPostString('query'));
+        $role = $this->getPostString('role', 'admin');
+        if (!in_array($role, ['owner', 'admin'], true)) {
+            $role = 'admin';
+        }
+
+        if ($query === '') {
+            $this->flashAndReturn($id, 'error', trans('org.add_admin_empty_query'));
+            return;
+        }
+
+        // A guild must be registered for the bot to verify membership.
+        $guildId = $org['discord_guild_id'] ?? null;
+        if ($guildId === null || $guildId === '') {
+            $this->flashAndReturn($id, 'error', trans('org.add_admin_no_guild'));
+            return;
+        }
+
+        // Resolve the query to a discord_id (and the member's display name).
+        $discordId = 0;
+        $discordName = '';
+
+        if (preg_match('/^\d+$/', $query)) {
+            // Numeric → treat as a Discord user ID directly.
+            $discordId = (int)$query;
+        } else {
+            // Textual → search the guild member list via the bot.
+            $matches = $this->botService()->searchGuildMembers($id, $query);
+            if (count($matches) === 0) {
+                $this->flashAndReturn($id, 'error', trans('org.add_admin_not_found'));
+                return;
+            }
+            if (count($matches) > 1) {
+                $names = array_map(static function (array $m): string {
+                    $label = $m['display_name'] !== '' ? $m['display_name'] : $m['name'];
+                    return $label . ' (' . $m['discord_id'] . ')';
+                }, $matches);
+                $this->flashAndReturn(
+                    $id,
+                    'error',
+                    trans('org.add_admin_ambiguous', ['names' => implode(', ', $names)])
+                );
+                return;
+            }
+            $match = $matches[0];
+            $discordId = (int)$match['discord_id'];
+        }
+
+        if ($discordId <= 0) {
+            $this->flashAndReturn($id, 'error', trans('org.add_admin_invalid_id'));
+            return;
+        }
+
+        // Verify the target is an owner/admin of the org's Discord guild.
+        $member = $this->botService()->getGuildMember($id, $discordId);
+        if ($member === null) {
+            $this->flashAndReturn($id, 'error', trans('org.add_admin_bot_unreachable'));
+            return;
+        }
+        $isOwner = (bool)($member['is_owner'] ?? false);
+        $isAdmin = (bool)($member['is_admin'] ?? false);
+        if (!$isOwner && !$isAdmin) {
+            $this->flashAndReturn($id, 'error', trans('org.add_admin_not_owner_admin'));
+            return;
+        }
+
+        // Use the name returned by the bot (prefer display_name, then name).
+        $discordName = (string)($member['display_name'] ?? '');
+        if ($discordName === '') {
+            $discordName = (string)($member['name'] ?? '');
+        }
+        // Enforce the VARCHAR(32) column limit.
+        if (mb_strlen($discordName) > 32) {
+            $discordName = mb_substr($discordName, 0, 32);
+        }
+
+        $alreadyAdmin = $this->orgService->getOrgAdmin($id, $discordId) !== null;
+
+        try {
+            $this->orgService->addOrgAdmin($id, $discordId, $discordName, $role);
+        } catch (\Throwable $e) {
+            error_log('addOrgAdmin failed for org ' . $id . ', discord ' . $discordId . ': ' . $e->getMessage());
+            $this->flashAndReturn($id, 'error', trans('org.add_admin_failed'));
+            return;
+        }
+
+        $successKey = $alreadyAdmin ? 'org.add_admin_updated' : 'org.add_admin_success';
+        $this->flashAndReturn($id, 'success', trans($successKey, ['name' => $discordName !== '' ? $discordName : (string)$discordId]));
+    }
+
+    /**
+     * POST /org/{id}/admins/{discordId}/remove — Remove an org admin.
+     *
+     * The last owner of an org cannot be removed (OrgService throws a
+     * RuntimeException which is caught and surfaced as a flash error).
+     * Self-removal is blocked to prevent a user locking themselves out.
+     *
+     * HTMX-aware: renders the _admins partial on success; redirects with a
+     * flash on error or for non-HTMX clients.
+     *
+     * @param int $id         Org ID
+     * @param int $discordId  Discord user ID of the admin to remove
+     */
+    public function removeAdmin(int $id, int $discordId): void
+    {
+        if (!$this->isAuthenticated()) {
+            $this->redirect('/login');
+        }
+
+        $org = $this->orgService->getOrgById($id);
+        if ($org === null) {
+            $this->addFlash('error', trans('org.errors.not_found'));
+            $this->redirect('/orgs');
+        }
+
+        $this->requireOrgAccess($id);
+
+        // Block self-removal (a user should not lock themselves out).
+        $currentDiscordId = (int)($_SESSION['discord_user']['id'] ?? 0);
+        if (!$this->isPortalAdmin() && $currentDiscordId === $discordId) {
+            $this->flashAndReturn($id, 'error', trans('org.cannot_remove_self'));
+            return;
+        }
+
+        try {
+            $this->orgService->removeOrgAdmin($id, $discordId);
+        } catch (\RuntimeException $e) {
+            // Last-owner guard triggered.
+            $this->flashAndReturn($id, 'error', trans('org.cannot_remove_last_owner'));
+            return;
+        } catch (\Throwable $e) {
+            error_log('removeOrgAdmin failed for org ' . $id . ', discord ' . $discordId . ': ' . $e->getMessage());
+            $this->flashAndReturn($id, 'error', trans('org.remove_admin_failed'));
+            return;
+        }
+
+        $this->flashAndReturn($id, 'success', trans('org.remove_admin_success'));
+    }
+
+    /**
+     * Render the _admins partial (HTMX) or redirect with a flash (classic).
+     *
+     * Centralizes the post-action response for addAdmin/removeAdmin so both
+     * methods share the same HTMX-vs-redirect behavior. After an action the
+     * admin list is reloaded (fresh data) and a flash is set; HTMX clients
+     * receive the partial + an HX-Redirect trigger so the flash shows on the
+     * next page load, while classic clients get a redirect.
+     *
+     * @param int    $orgId   Org ID
+     * @param string $type    Flash type ('success' or 'error')
+     * @param string $message Flash message
+     */
+    private function flashAndReturn(int $orgId, string $type, string $message): void
+    {
+        $this->addFlash($type, $message);
+
+        if ($this->isHtmx()) {
+            // Re-render the admins partial with fresh data. The layout's HTMX
+            // global config handles the flash via the HX-Redirect: /org/{id}
+            // header so the browser does a full reload (showing the flash).
+            header('HX-Redirect: /org/' . $orgId);
+            $admins = $this->orgService->getOrgAdmins($orgId);
+            $ownerCount = 0;
+            foreach ($admins as $a) {
+                if ($a['role'] === 'owner') {
+                    $ownerCount++;
+                }
+            }
+            $this->renderPartial('orgs/_admins', [
+                'org'         => $this->orgService->getOrgById($orgId),
+                'admins'      => $admins,
+                'ownerCount'  => $ownerCount,
+                'isPortalAdmin' => $this->isPortalAdmin(),
+            ]);
+            return;
+        }
+
+        $this->redirect('/org/' . $orgId);
     }
 
     // =========================================================================

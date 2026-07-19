@@ -237,14 +237,16 @@ class OrgService
     }
 
     /**
-     * Add an admin to an organization.
+     * Add an admin to an organization (or update role/name if already present).
+     *
+     * Uses ON CONFLICT to upsert: on duplicate (org_id, discord_id) the
+     * discord_name AND role are updated (allows promotion/demotion).
      *
      * @param int    $orgId       Org ID
      * @param int    $discordId   Discord user ID
      * @param string $discordName Discord display name
      * @param string $role        'owner' or 'admin' (default 'admin')
      */
-    // DEPRECATED ?
     public function addOrgAdmin(int $orgId, int $discordId, string $discordName, string $role = 'admin'): void
     {
         $this->addOrgAdminInternal($this->db()->getConnection(), $orgId, $discordId, $discordName, $role);
@@ -252,12 +254,17 @@ class OrgService
 
     /**
      * Internal: insert an org_admins row (used in and out of transactions).
+     *
+     * The ON CONFLICT clause updates both discord_name and role so the method
+     * doubles as a promotion/demotion tool when the admin already exists.
      */
     private function addOrgAdminInternal(PDO $pdo, int $orgId, int $discordId, string $discordName, string $role = 'admin'): void
     {
         $sql = 'INSERT INTO org_admins (org_id, discord_id, discord_name, role)
                 VALUES (:org_id, :discord_id, :discord_name, :role)
-                ON CONFLICT (org_id, discord_id) DO UPDATE SET discord_name = EXCLUDED.discord_name';
+                ON CONFLICT (org_id, discord_id) DO UPDATE SET
+                    discord_name = EXCLUDED.discord_name,
+                    role         = EXCLUDED.role';
 
         $stmt = $pdo->prepare($sql);
         $stmt->execute([
@@ -269,13 +276,59 @@ class OrgService
     }
 
     /**
-     * Remove an admin from an organization.
+     * Count the number of owners of an organization.
+     *
+     * @param int $orgId Org ID
+     * @return int Number of org_admins rows with role='owner'
+     */
+    public function countOwners(int $orgId): int
+    {
+        $sql = 'SELECT COUNT(*) FROM org_admins WHERE org_id = :org_id AND role = :role';
+        $stmt = $this->db()->getConnection()->prepare($sql);
+        $stmt->execute([':org_id' => $orgId, ':role' => 'owner']);
+
+        return (int)$stmt->fetchColumn();
+    }
+
+    /**
+     * Get a single org_admins row by Discord ID.
      *
      * @param int $orgId     Org ID
      * @param int $discordId Discord user ID
+     * @return array|null Associative array or null if not found
+     */
+    public function getOrgAdmin(int $orgId, int $discordId): ?array
+    {
+        $sql = 'SELECT id, org_id, discord_id, discord_name, role, created_at
+                FROM org_admins
+                WHERE org_id = :org_id AND discord_id = :discord_id';
+
+        $stmt = $this->db()->getConnection()->prepare($sql);
+        $stmt->execute([':org_id' => $orgId, ':discord_id' => $discordId]);
+
+        $row = $stmt->fetch();
+
+        return $row !== false ? $row : null;
+    }
+
+    /**
+     * Remove an admin from an organization.
+     *
+     * Protects the last owner: if the target is an owner and they are the
+     * only owner of the org, a RuntimeException is thrown (the caller is
+     * expected to catch it and surface a user-facing error).
+     *
+     * @param int $orgId     Org ID
+     * @param int $discordId Discord user ID
+     * @throws \RuntimeException If attempting to remove the last owner
      */
     public function removeOrgAdmin(int $orgId, int $discordId): void
     {
+        $admin = $this->getOrgAdmin($orgId, $discordId);
+        if ($admin !== null && $admin['role'] === 'owner' && $this->countOwners($orgId) <= 1) {
+            throw new \RuntimeException('Cannot remove the last owner of the organization.');
+        }
+
         $sql = 'DELETE FROM org_admins WHERE org_id = :org_id AND discord_id = :discord_id';
         $stmt = $this->db()->getConnection()->prepare($sql);
         $stmt->execute([':org_id' => $orgId, ':discord_id' => $discordId]);

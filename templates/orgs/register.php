@@ -133,9 +133,9 @@ declare(strict_types=1);
 <script>
 document.addEventListener('DOMContentLoaded', function() {
     // Auto-fill name from selected guild (Discord admin mode)
-    const guildSelect = document.getElementById('guild_id');
+    // const guildSelect = document.getElementById('guild_id');
     const nameInput = document.getElementById('name');
-    if (guildSelect && guildSelect.tagName === 'SELECT' && nameInput) {
+    /* if (guildSelect && guildSelect.tagName === 'SELECT' && nameInput) {
         guildSelect.addEventListener('change', function() {
             if (nameInput.value === '') {
                 const selected = this.options[this.selectedIndex];
@@ -145,7 +145,7 @@ document.addEventListener('DOMContentLoaded', function() {
                 }
             }
         });
-    }
+    }*/
 
     // --- Star Citizen slug verification (dynamic, on blur/mouseout) ---
     const slugInput = document.getElementById('slug');

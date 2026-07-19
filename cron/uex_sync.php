@@ -43,6 +43,10 @@ function uexLog(string $message, string $level = 'INFO'): void
 // --- Main ---
 uexLog('UEX daily sync started');
 
+// commentare le 2 righe dopo aver sistemato il sync con If-None-Match If-Modified-Since
+uexLog('UEX daily sync interruptad by exit(0) row in uex_sync.php:46. Remove it to make it works');
+exit(0);
+
 try {
     @set_time_limit(900); // 15 minutes max
 

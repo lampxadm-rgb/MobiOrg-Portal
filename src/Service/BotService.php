@@ -430,6 +430,213 @@ BASH;
     }
 
     /**
+     * Fetch a single Discord guild member from the bot (portal auth).
+     *
+     * Calls the bot's `GET /portal/members/{guild_id}/{user_id}` endpoint
+     * with the global `X-PORTAL-SECRET` header (NOT the org's `X-BOT-SECRET`).
+     * The bot verifies the shared portal secret, resolves the guild via
+     * `routing_manager.get(guild_id)` from the path parameter, and returns
+     * the member info including `is_owner` and `is_admin` booleans.
+     *
+     * Why not `/members/{user_id}`? That endpoint uses `X-BOT-SECRET` plus
+     * an IP check vs `guild_config.internal_host` (the org container's IP,
+     * e.g. `172.18.0.2`). The portal app has a different IP on `dsc-net`
+     * (`172.18.0.1`), so the IP check would 403. The portal-authed endpoint
+     * bypasses the IP check — the `X-PORTAL-SECRET` is a shared cross-guild
+     * secret known only to the portal and bot.
+     *
+     * Used by OrgController::addAdmin() to verify that a target Discord user
+     * is actually an owner/admin of the org's Discord guild before granting
+     * them portal org_admin privileges.
+     *
+     * @param int $orgId      Org ID (used to fetch the org's discord_guild_id)
+     * @param int $discordId  Discord user ID to look up
+     * @return array|null Member data ({id, name, display_name, is_owner, is_admin, ...})
+     *                    or null if the bot is unreachable, the portal secret
+     *                    is missing, the org has no discord_guild_id, the member
+     *                    is not in the guild, or the request fails.
+     */
+    public function getGuildMember(int $orgId, int $discordId): ?array
+    {
+        $org = $this->orgServiceById($orgId);
+        if ($org === null) {
+            return null;
+        }
+
+        $guildId = $org['discord_guild_id'] ?? null;
+        if ($guildId === null || $guildId === '') {
+            return null;
+        }
+
+        $portalSecret = $_ENV['PORTAL_BOT_SECRET'] ?? '';
+        if ($portalSecret === '') {
+            return null;
+        }
+
+        $status = $this->getStatus();
+        if (!$status['running'] || empty($status['ip'])) {
+            return null;
+        }
+
+        $url = 'http://' . $status['ip'] . ':8081/portal/members/' . (int)$guildId . '/' . (int)$discordId;
+
+        $ch = curl_init($url);
+        if ($ch === false) {
+            return null;
+        }
+
+        curl_setopt_array($ch, [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_HTTPHEADER     => ['X-PORTAL-SECRET: ' . $portalSecret],
+            CURLOPT_TIMEOUT        => 4,
+            CURLOPT_CONNECTTIMEOUT => 2,
+            CURLOPT_FAILONERROR    => false,
+        ]);
+
+        $response = curl_exec($ch);
+        $httpCode = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+        curl_close($ch);
+
+        if ($response === false || $httpCode !== 200) {
+            return null;
+        }
+
+        $data = json_decode($response, true);
+        if (!is_array($data)) {
+            return null;
+        }
+
+        return $data;
+    }
+
+    /**
+     * Search a Discord guild's member list for a name (portal auth).
+     *
+     * Calls the bot's `GET /portal/members/{guild_id}` endpoint (returns ALL
+     * members of the guild) with the global `X-PORTAL-SECRET` header (NOT the
+     * org's `X-BOT-SECRET`), then filters client-side for members whose `name`
+     * or `display_name` matches the query (case-insensitive exact match).
+     * Used by OrgController::addAdmin() to resolve a textual Discord name to a
+     * discord_id before verifying owner/admin status.
+     *
+     * Why not `/members`? Same reason as getGuildMember(): the org-authed
+     * endpoint requires `X-BOT-SECRET` + IP check vs `guild_config.internal_host`,
+     * and the portal app's IP (`172.18.0.1`) doesn't match the org container's
+     * IP — so the IP check would 403. The portal-authed endpoint bypasses the
+     * IP check using the shared `X-PORTAL-SECRET`. The bot resolves the guild
+     * via `routing_manager.get(guild_id)` from the path parameter.
+     *
+     * Note: this downloads the full member list on each call. Guilds can be
+     * large; consider caching if used heavily. For occasional admin
+     * operations the cost is acceptable.
+     *
+     * @param int    $orgId Org ID (used to fetch the org's discord_guild_id)
+     * @param string $query Name to search (exact, case-insensitive)
+     * @return array<int, array{discord_id: int, name: string, display_name: string, is_owner: bool, is_admin: bool}>
+     *               Matching members (may be empty). Empty array also on
+     *               unreachable bot / missing portal secret / no guild linked.
+     */
+    public function searchGuildMembers(int $orgId, string $query): array
+    {
+        $query = trim($query);
+        if ($query === '') {
+            return [];
+        }
+
+        $org = $this->orgServiceById($orgId);
+        if ($org === null) {
+            return [];
+        }
+
+        $guildId = $org['discord_guild_id'] ?? null;
+        if ($guildId === null || $guildId === '') {
+            return [];
+        }
+
+        $portalSecret = $_ENV['PORTAL_BOT_SECRET'] ?? '';
+        if ($portalSecret === '') {
+            return [];
+        }
+
+        $status = $this->getStatus();
+        if (!$status['running'] || empty($status['ip'])) {
+            return [];
+        }
+
+        $url = 'http://' . $status['ip'] . ':8081/portal/members/' . (int)$guildId;
+
+        $ch = curl_init($url);
+        if ($ch === false) {
+            return [];
+        }
+
+        curl_setopt_array($ch, [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_HTTPHEADER     => ['X-PORTAL-SECRET: ' . $portalSecret],
+            CURLOPT_TIMEOUT        => 6,
+            CURLOPT_CONNECTTIMEOUT => 2,
+            CURLOPT_FAILONERROR    => false,
+        ]);
+
+        $response = curl_exec($ch);
+        $httpCode = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+        curl_close($ch);
+
+        if ($response === false || $httpCode !== 200) {
+            return [];
+        }
+
+        $members = json_decode($response, true);
+        if (!is_array($members)) {
+            return [];
+        }
+
+        $queryLower = mb_strtolower($query);
+        $matches = [];
+        foreach ($members as $member) {
+            if (!is_array($member)) {
+                continue;
+            }
+            $name = (string)($member['name'] ?? '');
+            $displayName = (string)($member['display_name'] ?? '');
+            if ($name === '' && $displayName === '') {
+                continue;
+            }
+            $nameMatch = $name !== '' && mb_strtolower($name) === $queryLower;
+            $displayMatch = $displayName !== '' && mb_strtolower($displayName) === $queryLower;
+            if (!$nameMatch && !$displayMatch) {
+                continue;
+            }
+            $matches[] = [
+                'discord_id'   => (int)($member['id'] ?? 0),
+                'name'         => $name,
+                'display_name' => $displayName,
+                'is_owner'     => (bool)($member['is_owner'] ?? false),
+                'is_admin'     => (bool)($member['is_admin'] ?? false),
+            ];
+        }
+
+        return $matches;
+    }
+
+    /**
+     * Lazy-load an OrgService and fetch an org by ID.
+     *
+     * BotService historically had no per-org context (it only used the global
+     * PORTAL_BOT_SECRET). The member-lookup methods need the org's
+     * discord_guild_id (to build the portal-authed bot URL path), so this
+     * helper fetches the org row on demand without making OrgService a
+     * constructor dependency (keeps the service usable in tests / bot-only
+     * contexts).
+     *
+     * @return array|null
+     */
+    private function orgServiceById(int $orgId): ?array
+    {
+        return (new OrgService())->getOrgById($orgId);
+    }
+
+    /**
      * Compute human-readable uptime from a Docker ISO timestamp.
      *
      * @param string $startedAt ISO 8601 timestamp (e.g. "2026-07-10T12:30:00.123456789Z")
