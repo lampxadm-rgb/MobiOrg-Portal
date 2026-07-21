@@ -478,6 +478,14 @@ class OrgController extends Controller
 
     /**
      * POST /org/{id}/suspend — Suspend an org (portal admin only).
+     *
+     * Full enforcement: DB status flip → vhost swap to suspended redirect →
+     * docker stop container → immediate bot routing reload.
+     *
+     * Ordering: DB flip first (so routing_cache drops the org immediately even
+     * if the bot reload fails), then vhost swap (blocks web access), then docker
+     * stop (frees resources). If docker stop fails, web access is still blocked
+     * by the vhost redirect.
      */
     public function suspend(int $id): void
     {
@@ -489,13 +497,79 @@ class OrgController extends Controller
             $this->redirect('/orgs');
         }
 
-        $this->orgService->suspendOrg($id);
-        $this->addFlash('success', trans('org.suspended'));
+        $status = $org['status'] ?? 'pending';
+        $provState = $org['provisioning_state'] ?? 'queued';
+
+        // Guard: only suspend active orgs
+        if ($status === 'suspended') {
+            $this->addFlash('error', trans('org.errors.already_suspended'));
+            $this->redirect('/org/' . $id);
+        }
+
+        // Guard: don't suspend while provisioning is in progress
+        if ($provState === 'provisioning') {
+            $this->addFlash('error', trans('org.errors.suspend_while_provisioning'));
+            $this->redirect('/org/' . $id);
+        }
+
+        // Admin label for audit trail
+        $adminLabel = $_SESSION['portal_admin']['display_name']
+            ?? ($_SESSION['portal_admin']['username'] ?? 'portal-admin');
+
+        // 1. DB status flip (routing_cache drops the org immediately)
+        $this->orgService->suspendOrg($id, $adminLabel);
+
+        // 2. Vhost swap + docker stop (best-effort container lifecycle)
+        $containerOk = true;
+        $containerSteps = [];
+        if ($provState === 'active') {
+            $result = $this->provisioningService()->suspendContainer($org['slug'], $org);
+            $containerOk = $result['success'];
+            $containerSteps = $result['steps'];
+        }
+
+        // 3. Immediate bot routing reload (best-effort — periodic refresh is fallback)
+        $botOk = true;
+        try {
+            $botResult = $this->botService()->reloadRouting();
+            $botOk = $botResult['success'];
+        } catch (\Throwable $e) {
+            $botOk = false;
+        }
+
+        // Clear stale provision/rebuild status files so the detail page's
+        // Provisioning tab does not keep showing a "success" alert from a
+        // previous provisioning run after the org is suspended.
+        $this->provisioningService()->clearProvisionStatus($org['slug'] ?? '');
+        $this->provisioningService()->clearRebuildStatus($org['slug'] ?? '');
+
+        // Flash appropriate message
+        if ($containerOk && $botOk) {
+            $this->addFlash('success', trans('org.suspended'));
+        } else {
+            $warnings = [];
+            if (!$containerOk) {
+                $warnings[] = trans('org.suspend_partial_container');
+            }
+            if (!$botOk) {
+                $warnings[] = trans('org.suspend_partial_bot');
+            }
+            $this->addFlash('warning', trans('org.suspended') . ' ' . implode(' ', $warnings));
+        }
+
         $this->redirect('/org/' . $id);
     }
 
     /**
-     * POST /org/{id}/activate — Activate an org (portal admin only).
+     * POST /org/{id}/activate — Activate a suspended org (portal admin only).
+     *
+     * Full enforcement: docker start + wait healthy + regenerate vhost →
+     * swap vhost back to normal → DB status flip → immediate bot routing reload.
+     *
+     * Ordering: container must be healthy and vhost regenerated BEFORE the DB
+     * status is flipped to 'active' — this prevents the bot from routing Discord
+     * events to a container that isn't ready yet. If the container can't start,
+     * the org stays suspended and the admin sees an error.
      */
     public function activate(int $id): void
     {
@@ -507,9 +581,88 @@ class OrgController extends Controller
             $this->redirect('/orgs');
         }
 
+        $status = $org['status'] ?? 'pending';
+        $provState = $org['provisioning_state'] ?? 'queued';
+
+        // Guard: only activate suspended orgs
+        if ($status !== 'suspended') {
+            $this->addFlash('error', trans('org.errors.already_active'));
+            $this->redirect('/org/' . $id);
+        }
+
+        // If the org was never provisioned (provisioning_state != 'active'),
+        // there's no container to restart — just flip the DB status back.
+        // The admin can provision separately.
+        if ($provState !== 'active') {
+            $this->orgService->activateOrg($id);
+            $this->addFlash('success', trans('org.activated'));
+            $this->redirect('/org/' . $id);
+        }
+
+        // 1. Start container + wait healthy + regenerate vhost + swap back
+        //    (must succeed before DB flip)
+        $containerResult = $this->provisioningService()->activateContainer($org['slug'], $org);
+        if (!$containerResult['success']) {
+            $stepMessages = [];
+            foreach ($containerResult['steps'] as $step) {
+                if (!$step['success']) {
+                    $stepMessages[] = $step['step'] . ': ' . $step['message'];
+                }
+            }
+            $this->addFlash('error', trans('org.activate_failed') . ' ' . implode('; ', $stepMessages));
+            $this->redirect('/org/' . $id);
+        }
+
+        // Update container info with fresh IP
+        if ($containerResult['container_ip'] !== null) {
+            $this->orgService->updateContainerInfo($id, $containerResult['container_ip'], 80);
+        }
+
+        // 2. DB status flip (now that the container is ready)
         $this->orgService->activateOrg($id);
-        $this->addFlash('success', trans('org.activated'));
+
+        // 3. Immediate bot routing reload (best-effort)
+        $botOk = true;
+        try {
+            $botResult = $this->botService()->reloadRouting();
+            $botOk = $botResult['success'];
+        } catch (\Throwable $e) {
+            $botOk = false;
+        }
+
+        if ($botOk) {
+            $this->addFlash('success', trans('org.activated'));
+        } else {
+            $this->addFlash('warning', trans('org.activated') . ' ' . trans('org.suspend_partial_bot'));
+        }
+
         $this->redirect('/org/' . $id);
+    }
+
+    /**
+     * GET /suspended — Public "Service Suspended" page.
+     *
+     * Shown to users when they visit a suspended org's domain (the suspended
+     * vhost redirects here). Reads the `slug` query parameter to display the
+     * org name if the org is found and actually suspended.
+     */
+    public function suspendedPage(): void
+    {
+        $slug = isset($_GET['slug']) ? preg_replace('/[^a-zA-Z0-9_-]/', '', $_GET['slug']) : '';
+        $orgName = null;
+
+        if ($slug !== '') {
+            $org = $this->orgService->getOrgBySlug($slug);
+            if ($org !== null && ($org['status'] ?? '') === 'suspended') {
+                $orgName = $org['name'] ?? null;
+            }
+        }
+
+        $this->render('suspended', [
+            'pageTitle' => trans('org.suspended_page_title'),
+            'orgName'   => $orgName,
+            'slug'      => $slug !== '' ? $slug : null,
+        ]);
     }
 
     /**

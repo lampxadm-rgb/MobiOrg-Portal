@@ -58,16 +58,25 @@ $currentLocale = \App\Core\Translator::getLocale();
         /* Force spinner-grow only — never spinner-border */
         .spinner-border { display: none !important; }
 
-        /* HTMX loading indicators */
+        /* HTMX loading indicators
+         * Use display:none instead of opacity:0+transition to avoid the
+         * initial-render blink: an element with opacity:0 + transition still
+         * animates from opacity 1 → 0 on first paint, causing a flash of the
+         * spinner on page load. display:none is applied immediately with no
+         * transition. Inline spinners use inline-block (matches button usage);
+         * block-level indicators fall back to block. */
         .htmx-indicator {
-            opacity: 0;
-            transition: opacity 200ms ease-in;
-            pointer-events: none;
+            display: none;
         }
         .htmx-request .htmx-indicator,
         .htmx-request.htmx-indicator {
-            opacity: 1;
-            pointer-events: auto;
+            display: inline-block;
+        }
+        /* Block-level htmx-indicators (e.g. overlay wrappers) — opt in via
+         * the .htmx-indicator-block helper class. */
+        .htmx-indicator-block.htmx-request,
+        .htmx-request .htmx-indicator-block {
+            display: block;
         }
 
         /* Flash messages — fixed bottom overlay */

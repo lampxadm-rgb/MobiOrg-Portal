@@ -349,15 +349,41 @@ $provClass = [
                         <?= htmlspecialchars(trans('org.detail')) ?>
                     </h5>
                 </div>
-                <div class="card-body d-grid gap-2">
+                <div class="card-body d-grid gap-2" id="org-actions-area">
                     <?php if ($status === 'active' || $status === 'pending'): ?>
-                        <form method="POST" action="/org/<?= (int)$org['id'] ?>/suspend">
-                            <?= csrf_field() ?>
-                            <button type="submit" class="btn btn-outline-warning w-100">
-                                <i class="bi bi-pause-circle"></i>
-                                <?= htmlspecialchars(trans('org.status.suspend')) ?>
-                            </button>
-                        </form>
+                        <button type="button" class="btn btn-outline-warning w-100" data-bs-toggle="modal" data-bs-target="#suspendConfirmModal">
+                            <i class="bi bi-pause-circle"></i>
+                            <?= htmlspecialchars(trans('org.status.suspend')) ?>
+                        </button>
+                        <!-- Suspend confirmation modal -->
+                        <div class="modal fade" id="suspendConfirmModal" tabindex="-1" aria-labelledby="suspendConfirmModalLabel" aria-hidden="true">
+                            <div class="modal-dialog modal-dialog-centered">
+                                <div class="modal-content">
+                                    <div class="modal-header">
+                                        <h5 class="modal-title" id="suspendConfirmModalLabel">
+                                            <i class="bi bi-exclamation-triangle text-warning"></i>
+                                            <?= htmlspecialchars(trans('org.suspend_confirm_title')) ?>
+                                        </h5>
+                                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                                    </div>
+                                    <div class="modal-body">
+                                        <p class="mb-0"><?= htmlspecialchars(trans('org.suspend_confirm_body')) ?></p>
+                                    </div>
+                                    <div class="modal-footer">
+                                        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">
+                                            <?= htmlspecialchars(trans('common.cancel')) ?>
+                                        </button>
+                                        <form method="POST" action="/org/<?= (int)$org['id'] ?>/suspend" class="d-inline">
+                                            <?= csrf_field() ?>
+                                            <button type="submit" class="btn btn-warning">
+                                                <i class="bi bi-pause-circle"></i>
+                                                <?= htmlspecialchars(trans('org.suspend_confirm_btn')) ?>
+                                            </button>
+                                        </form>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
                     <?php endif; ?>
                     <?php if ($status === 'suspended'): ?>
                         <form method="POST" action="/org/<?= (int)$org['id'] ?>/activate">
@@ -387,9 +413,11 @@ $provClass = [
                             <form method="POST" action="/org/<?= (int)$org['id'] ?>/provision"
                                 hx-post="/org/<?= (int)$org['id'] ?>/provision"
                                 hx-target="#provision-button-area"
-                                hx-swap="innerHTML">
+                                hx-swap="innerHTML"
+                                hx-disabled-elt="this">
                                 <?= csrf_field() ?>
                                 <button type="submit" class="btn btn-outline-info w-100">
+                                    <span class="spinner-grow spinner-grow-sm htmx-indicator" role="status" aria-hidden="true"></span>
                                     <i class="bi bi-hdd-network"></i>
                                     <?= htmlspecialchars(trans('org.provision')) ?>
                                 </button>
@@ -408,9 +436,11 @@ $provClass = [
                             <form method="POST" action="/org/<?= (int)$org['id'] ?>/reprovision"
                                 hx-post="/org/<?= (int)$org['id'] ?>/reprovision"
                                 hx-target="#provision-button-area"
-                                hx-swap="innerHTML">
+                                hx-swap="innerHTML"
+                                hx-disabled-elt="this">
                                 <?= csrf_field() ?>
                                 <button type="submit" class="btn btn-outline-info w-100">
+                                    <span class="spinner-grow spinner-grow-sm htmx-indicator" role="status" aria-hidden="true"></span>
                                     <i class="bi bi-arrow-repeat"></i>
                                     <?= htmlspecialchars(trans('org.reprovision')) ?>
                                 </button>
@@ -421,9 +451,14 @@ $provClass = [
                     <?php if ($prov === 'active'): ?>
                         <!-- Restart Container (lighter than reprovision: git pull + .env + composer, no recreate) -->
                         <form method="POST" action="/org/<?= (int)$org['id'] ?>/restart"
+                            hx-post="/org/<?= (int)$org['id'] ?>/restart"
+                            hx-target="#org-actions-area"
+                            hx-swap="none"
+                            hx-disabled-elt="this"
                             onsubmit="return confirm('<?= htmlspecialchars(trans('org.restart_confirm')) ?>')">
                             <?= csrf_field() ?>
                             <button type="submit" class="btn btn-outline-warning w-100">
+                                <span class="spinner-grow spinner-grow-sm htmx-indicator" role="status" aria-hidden="true"></span>
                                 <i class="bi bi-arrow-clockwise"></i>
                                 <?= htmlspecialchars(trans('org.restart')) ?>
                             </button>
@@ -441,9 +476,11 @@ $provClass = [
                                 hx-post="/org/<?= (int)$org['id'] ?>/rebuild"
                                 hx-target="#rebuild-button-area"
                                 hx-swap="innerHTML"
+                                hx-disabled-elt="this"
                                 onsubmit="return confirm('<?= htmlspecialchars(trans('org.rebuild_confirm')) ?>')">
                                 <?= csrf_field() ?>
                                 <button type="submit" class="btn btn-outline-danger w-100">
+                                    <span class="spinner-grow spinner-grow-sm htmx-indicator" role="status" aria-hidden="true"></span>
                                     <i class="bi bi-hammer"></i>
                                     <?= htmlspecialchars(trans('org.rebuild')) ?>
                                 </button>
@@ -451,9 +488,14 @@ $provClass = [
                         <?php endif; ?>
                         </div>
                         <form method="POST" action="/org/<?= (int)$org['id'] ?>/deprovision"
+                            hx-post="/org/<?= (int)$org['id'] ?>/deprovision"
+                            hx-target="#org-actions-area"
+                            hx-swap="none"
+                            hx-disabled-elt="this"
                             onsubmit="return confirm('<?= htmlspecialchars(trans('org.provisioning.confirm_deprovision')) ?>')">
                             <?= csrf_field() ?>
                             <button type="submit" class="btn btn-outline-danger w-100">
+                                <span class="spinner-grow spinner-grow-sm htmx-indicator" role="status" aria-hidden="true"></span>
                                 <i class="bi bi-stop-circle"></i>
                                 <?= htmlspecialchars(trans('org.deprovision')) ?>
                             </button>
@@ -467,9 +509,14 @@ $provClass = [
                     <?php endif; ?>
                     <hr class="my-2">
                     <form method="POST" action="/org/<?= (int)$org['id'] ?>/delete"
+                        hx-post="/org/<?= (int)$org['id'] ?>/delete"
+                        hx-target="#org-actions-area"
+                        hx-swap="none"
+                        hx-disabled-elt="this"
                         onsubmit="return confirm('<?= htmlspecialchars(trans('org.delete_confirm')) ?>')">
                         <?= csrf_field() ?>
                         <button type="submit" class="btn btn-outline-danger w-100">
+                            <span class="spinner-grow spinner-grow-sm htmx-indicator" role="status" aria-hidden="true"></span>
                             <i class="bi bi-trash"></i>
                             <?= htmlspecialchars(trans('org.deleted')) ?>
                         </button>

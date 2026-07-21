@@ -356,23 +356,37 @@ class OrgService
     /**
      * Suspend an organization (status = 'suspended').
      *
-     * @param int $id Org ID
+     * Also records the audit fields suspended_at (NOW) and suspended_by
+     * (the admin label) for traceability.
+     *
+     * @param int         $id         Org ID
+     * @param string|null $adminLabel Optional label of the admin performing the suspension
      */
-    public function suspendOrg(int $id): void
+    public function suspendOrg(int $id, ?string $adminLabel = null): void
     {
-        $sql = 'UPDATE orgs SET status = :status WHERE id = :id';
+        $sql = 'UPDATE orgs
+                SET status = :status, suspended_at = NOW(), suspended_by = :suspended_by
+                WHERE id = :id';
         $stmt = $this->db()->getConnection()->prepare($sql);
-        $stmt->execute([':status' => 'suspended', ':id' => $id]);
+        $stmt->execute([
+            ':status'        => 'suspended',
+            ':suspended_by'  => $adminLabel,
+            ':id'            => $id,
+        ]);
     }
 
     /**
      * Activate an organization (status = 'active').
      *
+     * Clears the audit fields suspended_at and suspended_by.
+     *
      * @param int $id Org ID
      */
     public function activateOrg(int $id): void
     {
-        $sql = 'UPDATE orgs SET status = :status WHERE id = :id';
+        $sql = 'UPDATE orgs
+                SET status = :status, suspended_at = NULL, suspended_by = NULL
+                WHERE id = :id';
         $stmt = $this->db()->getConnection()->prepare($sql);
         $stmt->execute([':status' => 'active', ':id' => $id]);
     }

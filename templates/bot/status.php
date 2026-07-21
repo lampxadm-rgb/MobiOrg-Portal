@@ -148,30 +148,42 @@ if (!$running) {
                     <?= htmlspecialchars(trans('bot.actions_title')) ?>
                 </h5>
             </div>
-            <div class="card-body d-grid gap-2">
+            <div class="card-body d-grid gap-2" id="bot-actions-area">
                 <?php if (!$running): ?>
-                    <form method="POST" action="/bot/start">
+                    <form method="POST" action="/bot/start"
+                        hx-post="/bot/start"
+                        hx-target="#bot-actions-area"
+                        hx-swap="none"
+                        hx-disabled-elt="this">
                         <?= csrf_field() ?>
-                        <button type="submit" class="btn btn-success w-100"
-                            onclick="this.disabled=true; this.form.submit();">
-                            <span class="spinner-grow spinner-grow-sm d-none"></span>
+                        <button type="submit" class="btn btn-success w-100">
+                            <span class="spinner-grow spinner-grow-sm htmx-indicator" role="status" aria-hidden="true"></span>
                             <i class="bi bi-play-circle"></i>
                             <?= htmlspecialchars(trans('bot.start')) ?>
                         </button>
                     </form>
                 <?php else: ?>
-                    <form method="POST" action="/bot/restart">
+                    <form method="POST" action="/bot/restart"
+                        hx-post="/bot/restart"
+                        hx-target="#bot-actions-area"
+                        hx-swap="none"
+                        hx-disabled-elt="this">
                         <?= csrf_field() ?>
-                        <button type="submit" class="btn btn-outline-info w-100"
-                            onclick="this.disabled=true; this.form.submit();">
+                        <button type="submit" class="btn btn-outline-info w-100">
+                            <span class="spinner-grow spinner-grow-sm htmx-indicator" role="status" aria-hidden="true"></span>
                             <i class="bi bi-arrow-repeat"></i>
                             <?= htmlspecialchars(trans('bot.restart')) ?>
                         </button>
                     </form>
                     <form method="POST" action="/bot/stop"
+                        hx-post="/bot/stop"
+                        hx-target="#bot-actions-area"
+                        hx-swap="none"
+                        hx-disabled-elt="this"
                         onsubmit="return confirm('<?= htmlspecialchars(trans('bot.confirm_stop')) ?>')">
                         <?= csrf_field() ?>
                         <button type="submit" class="btn btn-outline-danger w-100">
+                            <span class="spinner-grow spinner-grow-sm htmx-indicator" role="status" aria-hidden="true"></span>
                             <i class="bi bi-stop-circle"></i>
                             <?= htmlspecialchars(trans('bot.stop')) ?>
                         </button>
@@ -192,9 +204,11 @@ if (!$running) {
                         hx-post="/bot/rebuild"
                         hx-target="#rebuild-button-area"
                         hx-swap="innerHTML"
+                        hx-disabled-elt="this"
                         onsubmit="return confirm('<?= htmlspecialchars(trans('bot.confirm_rebuild')) ?>')">
                         <?= csrf_field() ?>
                         <button type="submit" class="btn btn-outline-warning w-100">
+                            <span class="spinner-grow spinner-grow-sm htmx-indicator" role="status" aria-hidden="true"></span>
                             <i class="bi bi-hammer"></i>
                             <?= htmlspecialchars(trans('bot.rebuild')) ?>
                         </button>

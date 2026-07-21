@@ -191,6 +191,12 @@ class BotService
         $scriptFile = '/tmp/dsc-bot-rebuild.sh';
         $buildLock  = '/tmp/dsc-build.lock';
 
+        // Clear any residual status from a previous rebuild so that the
+        // immediate getRebuildStatus() read in the controller (right after
+        // this method returns) cannot observe a stale 'success'/'failed'
+        // before the background script writes 'running'.
+        $this->clearRebuildStatus();
+
         // Lock guard: reject if a rebuild is already in progress
         $currentStatus = $this->getRebuildStatus();
         if ($currentStatus['status'] === 'running') {
@@ -240,6 +246,15 @@ BASH;
 
         file_put_contents($scriptFile, $script);
         chmod($scriptFile, 0755);
+
+        // Pre-write the status synchronously BEFORE launching the background
+        // script. This eliminates the race where the controller's immediate
+        // getRebuildStatus() read could return 'none' (or a stale terminal
+        // state) before the bash script's first `echo "running"` ran. The
+        // script will overwrite both files with the real bash PID ($$)
+        // almost immediately, which is more accurate for the stale-PID check.
+        file_put_contents($statusFile, "running\n");
+        file_put_contents($pidFile, getmypid() . "\n");
 
         // Launch in background with nohup — detaches from PHP process
         $cmd = sprintf('nohup %s > /dev/null 2>&1 &', escapeshellarg($scriptFile));
@@ -354,6 +369,58 @@ BASH;
         $cmd = sprintf('sudo docker image inspect %s >/dev/null 2>&1', escapeshellarg(self::IMAGE_NAME));
         $result = $this->executeCommand($cmd);
         return $result['success'];
+    }
+
+    /**
+     * Ask the bot to immediately reload its routing table from the portal registry.
+     *
+     * Calls the bot's POST /portal/reload-routing endpoint (X-PORTAL-SECRET auth),
+     * which triggers an immediate refresh_routing() — re-pulling the routing_cache
+     * view from the portal DB. This makes suspend/activate take effect immediately
+     * instead of waiting for the bot's periodic 300s refresh cycle.
+     *
+     * Best-effort: if the bot is unreachable, the periodic refresh will still
+     * pick up the change within ~5 minutes.
+     *
+     * @return array{success: bool, output: string}
+     */
+    public function reloadRouting(): array
+    {
+        $status = $this->getStatus();
+        if (!$status['running'] || empty($status['ip'])) {
+            return ['success' => false, 'output' => 'Bot container not running'];
+        }
+
+        $secret = $_ENV['PORTAL_BOT_SECRET'] ?? '';
+        if ($secret === '') {
+            return ['success' => false, 'output' => 'PORTAL_BOT_SECRET not configured'];
+        }
+
+        $url = 'http://' . $status['ip'] . ':8081/portal/reload-routing';
+
+        $ch = curl_init($url);
+        if ($ch === false) {
+            return ['success' => false, 'output' => 'curl_init failed'];
+        }
+
+        curl_setopt_array($ch, [
+            CURLOPT_POST           => true,
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_HTTPHEADER     => ['X-PORTAL-SECRET: ' . $secret],
+            CURLOPT_TIMEOUT        => 5,
+            CURLOPT_CONNECTTIMEOUT => 3,
+            CURLOPT_FAILONERROR    => false,
+        ]);
+
+        $response = curl_exec($ch);
+        $httpCode = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+        curl_close($ch);
+
+        if ($response === false || $httpCode !== 200) {
+            return ['success' => false, 'output' => 'HTTP ' . $httpCode . ': ' . ($response ?: 'no response')];
+        }
+
+        return ['success' => true, 'output' => (string)$response];
     }
 
     /**

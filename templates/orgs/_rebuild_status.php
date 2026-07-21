@@ -34,9 +34,14 @@ declare(strict_types=1);
     </div>
     <!-- Restore the rebuild button -->
     <form method="POST" action="/org/<?= (int)$orgId ?>/rebuild"
+        hx-post="/org/<?= (int)$orgId ?>/rebuild"
+        hx-target="#rebuild-button-area"
+        hx-swap="innerHTML"
+        hx-disabled-elt="this"
         onsubmit="return confirm('<?= htmlspecialchars(trans('org.rebuild_confirm')) ?>')">
         <?= csrf_field() ?>
         <button type="submit" class="btn btn-outline-danger w-100">
+            <span class="spinner-grow spinner-grow-sm htmx-indicator" role="status" aria-hidden="true"></span>
             <i class="bi bi-hammer"></i>
             <?= htmlspecialchars(trans('org.rebuild')) ?>
         </button>
@@ -48,9 +53,14 @@ declare(strict_types=1);
     </div>
     <!-- Restore the rebuild button -->
     <form method="POST" action="/org/<?= (int)$orgId ?>/rebuild"
+        hx-post="/org/<?= (int)$orgId ?>/rebuild"
+        hx-target="#rebuild-button-area"
+        hx-swap="innerHTML"
+        hx-disabled-elt="this"
         onsubmit="return confirm('<?= htmlspecialchars(trans('org.rebuild_confirm')) ?>')">
         <?= csrf_field() ?>
         <button type="submit" class="btn btn-outline-danger w-100">
+            <span class="spinner-grow spinner-grow-sm htmx-indicator" role="status" aria-hidden="true"></span>
             <i class="bi bi-hammer"></i>
             <?= htmlspecialchars(trans('org.rebuild')) ?>
         </button>
@@ -58,9 +68,14 @@ declare(strict_types=1);
 <?php else: ?>
     <!-- Resting state: just the rebuild button -->
     <form method="POST" action="/org/<?= (int)$orgId ?>/rebuild"
+        hx-post="/org/<?= (int)$orgId ?>/rebuild"
+        hx-target="#rebuild-button-area"
+        hx-swap="innerHTML"
+        hx-disabled-elt="this"
         onsubmit="return confirm('<?= htmlspecialchars(trans('org.rebuild_confirm')) ?>')">
         <?= csrf_field() ?>
         <button type="submit" class="btn btn-outline-danger w-100">
+            <span class="spinner-grow spinner-grow-sm htmx-indicator" role="status" aria-hidden="true"></span>
             <i class="bi bi-hammer"></i>
             <?= htmlspecialchars(trans('org.rebuild')) ?>
         </button>

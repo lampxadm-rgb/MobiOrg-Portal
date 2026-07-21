@@ -207,6 +207,15 @@ class ProvisioningService
         $this->orgService()->updateContainerInfo($orgId, '', 80);
         $steps[] = ['step' => 'state', 'success' => true, 'message' => 'deprovisioned'];
 
+        // 4. Clear stale provision/rebuild status files so the Provisioning
+        //    tab on the detail page no longer shows a leftover "success"
+        //    (or "running") alert from the previous provisioning run. Without
+        //    this, getProvisionStatus() would keep reading the old status file
+        //    and the page would display "Organization provisioned successfully.
+        //    Container is running." even after deprovisioning.
+        $this->clearProvisionStatus($org['slug']);
+        $this->clearRebuildStatus($org['slug']);
+
         return [
             'success' => true,
             'message' => trans('org.deprovision_success'),
@@ -532,6 +541,12 @@ class ProvisioningService
         $scriptFile  = "/tmp/dsc-rebuild-{$slug}.sh";
         $buildLock   = '/tmp/dsc-build.lock';
 
+        // Clear any residual status from a previous rebuild so that the
+        // immediate getRebuildStatus() read in the controller (right after
+        // this method returns) cannot observe a stale 'success'/'failed'
+        // before the background script writes 'running'.
+        $this->clearRebuildStatus($slug);
+
         // Lock guard: reject if a rebuild is already in progress for this org
         $currentStatus = $this->getRebuildStatus($slug);
         if ($currentStatus['status'] === 'running') {
@@ -585,6 +600,15 @@ BASH;
 
         file_put_contents($scriptFile, $script);
         chmod($scriptFile, 0755);
+
+        // Pre-write the status synchronously BEFORE launching the background
+        // script. This eliminates the race where the controller's immediate
+        // getRebuildStatus() read could return 'none' (or a stale terminal
+        // state) before the bash script's first `echo "running"` ran. The
+        // script will overwrite both files with the real bash PID ($$)
+        // almost immediately, which is more accurate for the stale-PID check.
+        file_put_contents($statusFile, "running\n");
+        file_put_contents($pidFile, getmypid() . "\n");
 
         // Launch in background with nohup — detaches from PHP process
         $cmd = sprintf('nohup %s > /dev/null 2>&1 &', escapeshellarg($scriptFile));
@@ -1210,6 +1234,194 @@ BASH;
             'success' => $result['success'],
             'output'  => $result['output'],
         ];
+    }
+
+    // -------------------------------------------------------------------------
+    // Suspend / Activate — full enforcement (vhost swap + docker stop/start)
+    // -------------------------------------------------------------------------
+
+    /**
+     * Generate the suspended-state Apache vhost config from the template.
+     *
+     * The suspended vhost redirects all traffic to the portal's "Service
+     * Suspended" page instead of proxying to the container.
+     *
+     * @param array $org Org row
+     * @return string Compiled vhost config
+     */
+    public function generateSuspendedVhost(array $org): string
+    {
+        $templatePath = $this->getProjectRoot() . '/config/templates/vhost_suspended.conf.tpl';
+        $template = file_get_contents($templatePath);
+        if ($template === false) {
+            throw new \RuntimeException('vhost_suspended.conf.tpl not found at ' . $templatePath);
+        }
+
+        $slug = $org['slug'];
+        $certPath = $_ENV['CERT_PATH'] ?? '/etc/letsencrypt/live/mlr.mywire.org-0001/fullchain.pem';
+        $keyPath = $_ENV['KEY_PATH'] ?? '/etc/letsencrypt/live/mlr.mywire.org-0001/privkey.pem';
+
+        // PORTAL_BASE_URL is the externally-reachable portal URL (e.g. https://dsc.mywire.org).
+        // Fall back to BASE_DOMAIN if not explicitly set.
+        $portalBaseUrl = $_ENV['PORTAL_BASE_URL'] ?? ('https://' . ($_ENV['BASE_DOMAIN'] ?? ''));
+
+        $replacements = [
+            '{SLUG}'            => $slug,
+            '{VHOST_DOMAIN}'    => $org['vhost_domain'] ?? ($slug . '.' . ($_ENV['BASE_DOMAIN'] ?? '')),
+            '{PORTAL_BASE_URL}' => rtrim($portalBaseUrl, '/'),
+            '{CERT_PATH}'       => $certPath,
+            '{KEY_PATH}'        => $keyPath,
+        ];
+
+        return strtr($template, $replacements);
+    }
+
+    /**
+     * Write the suspended vhost config to sites-available/{slug}-suspended.conf.
+     *
+     * @param string $slug   Org slug
+     * @param string $config Vhost config content
+     * @return bool True on success
+     */
+    public function writeSuspendedVhost(string $slug, string $config): bool
+    {
+        $path = '/etc/apache2/sites-available/' . $slug . '-suspended.conf';
+
+        $cmd = sprintf("sudo tee %s > /dev/null 2>&1", escapeshellarg($path));
+        $result = $this->executeCommandWithInput($cmd, $config);
+
+        return $result['success'];
+    }
+
+    /**
+     * Suspend a container: swap vhost to suspended redirect + docker stop.
+     *
+     * Ordered steps (best-effort with graceful degradation):
+     *  1. Generate + write suspended vhost (separate file: {slug}-suspended.conf)
+     *  2. Disable normal vhost + enable suspended vhost + reload apache
+     *  3. docker stop dsc-{slug} (graceful, 10s timeout)
+     *
+     * If docker stop fails, the vhost redirect already blocks web access —
+     * the operation is still considered successful (web access is blocked).
+     *
+     * @param string $slug        Org slug
+     * @param array  $org         Org row (for vhost generation)
+     * @return array{success: bool, steps: array<int, array>}
+     */
+    public function suspendContainer(string $slug, array $org): array
+    {
+        $steps = [];
+
+        // 1. Generate + write suspended vhost
+        try {
+            $suspendedVhost = $this->generateSuspendedVhost($org);
+            $written = $this->writeSuspendedVhost($slug, $suspendedVhost);
+            $steps[] = ['step' => 'suspended_vhost', 'success' => $written, 'message' => $written ? 'written' : 'write failed'];
+            if (!$written) {
+                return ['success' => false, 'steps' => $steps];
+            }
+        } catch (\Throwable $e) {
+            $steps[] = ['step' => 'suspended_vhost', 'success' => false, 'message' => $e->getMessage()];
+            return ['success' => false, 'steps' => $steps];
+        }
+
+        // 2. Disable normal vhost + enable suspended vhost + reload apache
+        $disableResult = $this->disableVhost($slug);
+        $steps[] = ['step' => 'disable_vhost', 'success' => $disableResult['success'], 'message' => $disableResult['output']];
+
+        $enableSuspended = sprintf(
+            'sudo a2ensite %s && sudo systemctl reload apache2 2>&1',
+            escapeshellarg($slug . '-suspended')
+        );
+        $enableResult = $this->executeCommand($enableSuspended);
+        $steps[] = ['step' => 'enable_suspended_vhost', 'success' => $enableResult['success'], 'message' => $enableResult['output']];
+
+        // 3. docker stop (best-effort — web access is already blocked by the redirect)
+        $containerName = 'dsc-' . $slug;
+        $stopCmd = sprintf('sudo docker stop -t 10 %s 2>&1', escapeshellarg($containerName));
+        $stopResult = $this->executeCommand($stopCmd);
+        $steps[] = ['step' => 'docker_stop', 'success' => $stopResult['success'], 'message' => $stopResult['output']];
+
+        // Success if vhost swap succeeded (docker stop is best-effort)
+        $vhostOk = $disableResult['success'] && $enableResult['success'];
+
+        return ['success' => $vhostOk, 'steps' => $steps];
+    }
+
+    /**
+     * Activate a suspended container: docker start + wait healthy + regenerate vhost + swap back.
+     *
+     * Ordered steps (must succeed before DB status is flipped to 'active'):
+     *  1. docker start dsc-{slug}
+     *  2. Wait for container healthy (up to 60s)
+     *  3. Get fresh container IP (may have changed on dsc-net)
+     *  4. Regenerate normal vhost with new IP + write
+     *  5. Disable suspended vhost + enable normal vhost + reload apache
+     *  6. Best-effort: re-apply branding
+     *
+     * @param string $slug Org slug
+     * @param array  $org  Org row (for vhost generation)
+     * @return array{success: bool, container_ip: string|null, steps: array<int, array>}
+     */
+    public function activateContainer(string $slug, array $org): array
+    {
+        $steps = [];
+        $containerName = 'dsc-' . $slug;
+
+        // 1. docker start
+        $startCmd = sprintf('sudo docker start %s 2>&1', escapeshellarg($containerName));
+        $startResult = $this->executeCommand($startCmd);
+        $steps[] = ['step' => 'docker_start', 'success' => $startResult['success'], 'message' => $startResult['output']];
+        if (!$startResult['success']) {
+            return ['success' => false, 'container_ip' => null, 'steps' => $steps];
+        }
+
+        // 2. Wait for container healthy (shorter timeout for reactivation —
+        //    the container already has its DB and code, just needs to boot)
+        $healthy = $this->waitForContainerHealthy($slug, 60);
+        $steps[] = ['step' => 'wait_healthy', 'success' => $healthy, 'message' => $healthy ? 'healthy' : 'timeout'];
+        if (!$healthy) {
+            return ['success' => false, 'container_ip' => null, 'steps' => $steps];
+        }
+
+        // 3. Get fresh container IP
+        $ip = $this->getContainerIp($slug);
+        $steps[] = ['step' => 'container_ip', 'success' => $ip !== null, 'message' => $ip ?? 'not found'];
+        if ($ip === null) {
+            return ['success' => false, 'container_ip' => null, 'steps' => $steps];
+        }
+
+        // 4. Regenerate normal vhost with new IP
+        try {
+            $vhost = $this->generateVhost($org, $ip);
+            $written = $this->writeVhost($slug, $vhost);
+            $steps[] = ['step' => 'vhost_regenerate', 'success' => $written, 'message' => $written ? 'written' : 'write failed'];
+            if (!$written) {
+                return ['success' => false, 'container_ip' => $ip, 'steps' => $steps];
+            }
+        } catch (\Throwable $e) {
+            $steps[] = ['step' => 'vhost_regenerate', 'success' => false, 'message' => $e->getMessage()];
+            return ['success' => false, 'container_ip' => $ip, 'steps' => $steps];
+        }
+
+        // 5. Disable suspended vhost + enable normal vhost + reload apache
+        $disableSuspended = sprintf(
+            'sudo a2dissite %s 2>&1',
+            escapeshellarg($slug . '-suspended')
+        );
+        $disableResult = $this->executeCommand($disableSuspended);
+        $steps[] = ['step' => 'disable_suspended_vhost', 'success' => $disableResult['success'], 'message' => $disableResult['output']];
+
+        $enableResult = $this->enableVhost($slug);
+        $steps[] = ['step' => 'enable_vhost', 'success' => $enableResult['success'], 'message' => $enableResult['output']];
+
+        // 6. Best-effort: re-apply branding (logo may need refresh)
+        $this->ensureBranding($slug);
+        $steps[] = ['step' => 'branding', 'success' => true, 'message' => 'best-effort'];
+
+        $vhostOk = $disableResult['success'] && $enableResult['success'];
+
+        return ['success' => $vhostOk, 'container_ip' => $ip, 'steps' => $steps];
     }
 
     // =========================================================================

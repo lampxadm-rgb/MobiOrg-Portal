@@ -187,6 +187,9 @@ $routes = [
     // --- SSO (Cross-Domain Login for Container Sites) ---
     'GET /sso/login'        => [\App\Controller\AuthController::class, 'ssoLogin'],
 
+    // --- Suspended org page (public — redirected to by suspended vhosts) ---
+    'GET /suspended'        => [\App\Controller\OrgController::class, 'suspendedPage'],
+
     // --- API: Registry (bot → portal) ---
     'GET /api/registry/routing' => [\App\Controller\Api\RegistryController::class, 'routing'],
     'POST /api/registry/sso/consume' => [\App\Controller\Api\RegistryController::class, 'consumeSsoToken'],
@@ -347,6 +350,8 @@ $publicRoutes = [
     'POST /logout/discord',
     // SSO (public — initiates/completes the cross-domain login flow)
     'GET /sso/login',
+    // Suspended org page (public — no auth needed, it's a static info page)
+    'GET /suspended',
 ];
 
 // Add the secret admin login paths to the public routes whitelist
