@@ -9,5 +9,11 @@
 # Wipe check — giornaliero alle 02:00 (verifica wipe programmato)
 0 2 * * * www-data /usr/bin/php __HTML_DIR__/cron/wipe_check.php >> /var/log/cron/wipe_check.log 2>&1
 
+# Star Comms presence monitoring — ogni minuto (solo se presence_source=starcomms)
+* * * * * www-data /usr/bin/php __HTML_DIR__/cron/starcomms_presence.php >> /var/log/cron/starcomms_presence.log 2>&1
+
+# Star Comms net archival — ogni 5 minuti (archivia net degli eventi terminati)
+*/5 * * * * www-data /usr/bin/php __HTML_DIR__/cron/starcomms_archive_nets.php >> /var/log/cron/starcomms_archive_nets.log 2>&1
+
 # Svuota i log cron vecchi (oltre 7 giorni) — settimanale
 0 3 * * 0 root find /var/log/cron/ -name "*.log" -mtime +7 -delete 2>/dev/null

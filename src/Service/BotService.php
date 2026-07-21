@@ -220,7 +220,7 @@ echo "" >> "{$logFile}"
     echo "" >> "{$logFile}"
 
     echo "--- Step 1: docker build ---" >> "{$logFile}"
-    timeout 600 sudo docker build -t dsc-bot:latest -f bot.Dockerfile {$dockerDir} >> "{$logFile}" 2>&1
+    timeout 600 sudo docker build -t dsc-bot:latest -f {$dockerDir}bot.Dockerfile {$dockerDir} >> "{$logFile}" 2>&1
     BUILD_EXIT=\$?
     echo "" >> "{$logFile}"
 

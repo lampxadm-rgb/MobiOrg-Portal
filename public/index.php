@@ -106,7 +106,18 @@ $container->singleton(\App\Service\UexService::class, function ($c) {
 });
 
 // --- Request Info ---
-$requestUri    = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH);
+// parse_url() can return null for the path component on malformed REQUEST_URI
+// (e.g. "//wp-includes/wlwmanifest.xml" — the leading "//" makes PHP parse it as
+// schema-relative, so the host absorbs the first segment and the path is null).
+// Scanner/probe traffic triggers this; without the null coalesce pathinfo() fatal-errors.
+// Return a clean 404 for genuinely malformed URIs instead of routing them to "/".
+$rawRequestPath = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH);
+if ($rawRequestPath === null) {
+    // Malformed URI (no parseable path): respond 404 without invoking the router.
+    http_response_code(404);
+    exit;
+}
+$requestUri    = $rawRequestPath;
 $requestMethod = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 $routeKey      = $requestMethod . ' ' . $requestUri;
 

@@ -41,12 +41,11 @@
     ProxyPass        /.well-known/acme-challenge/ !
     Alias /.well-known/acme-challenge/ /var/www/letsencrypt/.well-known/acme-challenge/
 
-    # --- mod_security: disabilita il rule engine sui POST per evitare
-    #     che mod_security2 blocchi gli upload di immagini (base64, ecc.)
+    # --- ModSecurity: l'esclusione per cropped_image (base64 data URI di Cropper.js)
+    #     e' nel file globale CRS sull'host:
+    #     /etc/apache2/modsecurity-crs/coreruleset-4.20.0/rules/REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf
+    #     (id:888010 — ruleRemoveTargetByTag=OWASP_CRS;ARGS:cropped_image)
     LimitRequestBody 10485760
-    <IfModule security2_module>
-        SecRule REQUEST_METHOD "POST" "id:888005,phase:1,pass,nolog,ctl:ruleEngine=Off"
-    </IfModule>
 
     ErrorLog  ${APACHE_LOG_DIR}/{SLUG}-error.log
     CustomLog ${APACHE_LOG_DIR}/{SLUG}-access.log combined

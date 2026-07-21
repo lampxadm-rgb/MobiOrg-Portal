@@ -19,3 +19,10 @@
 -- =============================================================================
 
 -- (placeholder — sostituisci con il SQL della migrazione)
+ALTER TABLE discord_event_squads
+    ADD COLUMN IF NOT EXISTS starcomms_net_uid VARCHAR(64) DEFAULT NULL;
+
+-- Index for quick lookup of squads with active Star Comms nets
+CREATE INDEX IF NOT EXISTS idx_discord_event_squads_starcomms_net_uid
+    ON discord_event_squads (starcomms_net_uid)
+    WHERE starcomms_net_uid IS NOT NULL;

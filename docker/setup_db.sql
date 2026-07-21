@@ -408,7 +408,8 @@ CREATE TABLE public.discord_event_squads (
     event_id integer NOT NULL,
     name character varying(255) NOT NULL,
     published smallint DEFAULT 0,
-    created_at timestamp without time zone DEFAULT CURRENT_TIMESTAMP
+    created_at timestamp without time zone DEFAULT CURRENT_TIMESTAMP,
+    starcomms_net_uid character varying(64) DEFAULT NULL::character varying
 );
 
 CREATE SEQUENCE public.discord_event_squads_id_seq
@@ -1349,6 +1350,8 @@ CREATE INDEX idx_bank_transactions_target_user ON public.bank_transactions USING
 CREATE INDEX idx_db_backups_created_at ON public.db_backups USING btree (created_at);
 
 CREATE INDEX idx_db_backups_status ON public.db_backups USING btree (status);
+
+CREATE INDEX idx_discord_event_squads_starcomms_net_uid ON public.discord_event_squads USING btree (starcomms_net_uid) WHERE (starcomms_net_uid IS NOT NULL);
 
 CREATE INDEX idx_login_ip ON public.login_security USING btree (ip_address);
 
