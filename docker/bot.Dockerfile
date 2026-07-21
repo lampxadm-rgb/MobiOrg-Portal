@@ -50,3 +50,9 @@ HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
     CMD curl -f http://localhost:${BOT_PORT:-8081}/status || exit 1
 
 ENTRYPOINT ["/usr/local/bin/bot-entrypoint.sh"]
+
+# Docker sends SIGINT (like Ctrl+C) on stop/restart instead of the default SIGTERM.
+# dsc_portal.py handles KeyboardInterrupt (raised by SIGINT) to trigger graceful
+# shutdown (close Discord WS → stop background loops → drain tasks → cleanup).
+# This mirrors the host systemd unit's KillSignal=SIGINT.
+STOPSIGNAL SIGINT

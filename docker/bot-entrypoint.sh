@@ -117,4 +117,10 @@ log "Avvio bot (token presente, lunghezza ${#DISCORD_TOKEN} chars)"
 # 4. Avvia il bot
 # ---------------------------------------------------------------------------
 cd "${BOT_DIR}"
-exec su -s /bin/bash dscbot -c "python dsc_portal.py"
+# Use setpriv so python becomes PID 1 (not su) — Docker stop/restart signals
+# reach the python process directly, enabling graceful shutdown via SIGINT.
+# setpriv drops privileges but does NOT change HOME, so set it explicitly —
+# pip installed the dependencies into /home/dscbot/.local (user install) and
+# python needs HOME=/home/dscbot for the user site-packages to be on sys.path.
+export HOME=/home/dscbot
+exec setpriv --reuid=1001 --regid=1001 --clear-groups python dsc_portal.py

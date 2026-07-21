@@ -18,6 +18,11 @@ services:
     image: dsc-bot:latest
     container_name: dsc-bot
     restart: unless-stopped
+    # Give the bot up to 20s for graceful shutdown (SIGINT → close Discord WS,
+    # stop background loops, drain pending tasks). Default 10s is too tight
+    # if the Discord WebSocket close takes a moment; 20s prevents SIGKILL
+    # from cutting the graceful path short.
+    stop_grace_period: 20s
     networks:
       - dsc-net
     environment:
