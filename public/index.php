@@ -105,6 +105,14 @@ $container->singleton(\App\Service\UexService::class, function ($c) {
     return new \App\Service\UexService();
 });
 
+// Register ImageAdminController (factory — ProvisioningService + OrgService injected)
+$container->singleton(\App\Controller\ImageAdminController::class, function ($c) {
+    return new \App\Controller\ImageAdminController(
+        $c->get(\App\Service\ProvisioningService::class),
+        $c->get(\App\Service\OrgService::class)
+    );
+});
+
 // --- Request Info ---
 // parse_url() can return null for the path component on malformed REQUEST_URI
 // (e.g. "//wp-includes/wlwmanifest.xml" — the leading "//" makes PHP parse it as
@@ -224,6 +232,14 @@ $routes = [
     'POST /admin/uex/sync-all'  => [\App\Controller\UexAdminController::class, 'syncAll'],
     'POST /admin/uex/propagate' => [\App\Controller\UexAdminController::class, 'propagate'],
     'GET /admin/uex/status'     => [\App\Controller\UexAdminController::class, 'status'],
+
+    // --- BASE IMAGE MANAGEMENT (portal admin only) ---
+    'GET /admin/image'                => [\App\Controller\ImageAdminController::class, 'index'],
+    'POST /admin/image/rebuild'       => [\App\Controller\ImageAdminController::class, 'rebuild'],
+    'GET /admin/image/rebuild-status' => [\App\Controller\ImageAdminController::class, 'rebuildStatus'],
+    'POST /admin/image/apply'         => [\App\Controller\ImageAdminController::class, 'apply'],
+    'GET /admin/image/apply-status'   => [\App\Controller\ImageAdminController::class, 'applyStatus'],
+    'GET /admin/image/logs'           => [\App\Controller\ImageAdminController::class, 'logs'],
 ];
 
 // --- Route Table (dynamic, regex) ---
@@ -281,16 +297,6 @@ $dynamicRoutes = [
     // POST /org/{id}/restart
     '#^POST /org/(\d+)/restart$#' => [
         \App\Controller\OrgController::class, 'restart',
-        fn($m) => [(int)$m[1]],
-    ],
-    // POST /org/{id}/rebuild — rebuild Docker image + recreate container
-    '#^POST /org/(\d+)/rebuild$#' => [
-        \App\Controller\OrgController::class, 'rebuild',
-        fn($m) => [(int)$m[1]],
-    ],
-    // GET /org/{id}/rebuild-status — poll rebuild status (HTMX partial)
-    '#^GET /org/(\d+)/rebuild-status$#' => [
-        \App\Controller\OrgController::class, 'rebuildStatus',
         fn($m) => [(int)$m[1]],
     ],
     // GET /org/{id}/provision-status — poll provisioning status (HTMX partial)

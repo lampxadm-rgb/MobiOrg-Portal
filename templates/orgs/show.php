@@ -166,12 +166,6 @@ $provClass = [
                                 Apache Access
                             </button>
                             <button type="button" class="btn btn-outline-secondary"
-                                data-type="rebuild"
-                                hx-get="/org/<?= (int)$org['id'] ?>/logs?type=rebuild&lines=100"
-                                hx-target="#org-logs" hx-swap="innerHTML">
-                                Rebuild
-                            </button>
-                            <button type="button" class="btn btn-outline-secondary"
                                 data-type="provision"
                                 hx-get="/org/<?= (int)$org['id'] ?>/logs?type=provision&lines=100"
                                 hx-target="#org-logs" hx-swap="innerHTML">
@@ -463,30 +457,6 @@ $provClass = [
                                 <?= htmlspecialchars(trans('org.restart')) ?>
                             </button>
                         </form>
-                        <!-- Rebuild Image (rebuilds Docker image + recreates container; volumes preserved) -->
-                        <div id="rebuild-button-area">
-                        <?php if (($rebuildStatus ?? 'none') === 'running'): ?>
-                            <?php (function() use ($rebuildStatus, $org) {
-                                $status = $rebuildStatus;
-                                $orgId = (int)$org['id'];
-                                require __DIR__ . '/_rebuild_status.php';
-                            })(); ?>
-                        <?php else: ?>
-                            <form method="POST" action="/org/<?= (int)$org['id'] ?>/rebuild"
-                                hx-post="/org/<?= (int)$org['id'] ?>/rebuild"
-                                hx-target="#rebuild-button-area"
-                                hx-swap="innerHTML"
-                                hx-disabled-elt="this"
-                                onsubmit="return confirm('<?= htmlspecialchars(trans('org.rebuild_confirm')) ?>')">
-                                <?= csrf_field() ?>
-                                <button type="submit" class="btn btn-outline-danger w-100">
-                                    <span class="spinner-grow spinner-grow-sm htmx-indicator" role="status" aria-hidden="true"></span>
-                                    <i class="bi bi-hammer"></i>
-                                    <?= htmlspecialchars(trans('org.rebuild')) ?>
-                                </button>
-                            </form>
-                        <?php endif; ?>
-                        </div>
                         <form method="POST" action="/org/<?= (int)$org['id'] ?>/deprovision"
                             hx-post="/org/<?= (int)$org['id'] ?>/deprovision"
                             hx-target="#org-actions-area"

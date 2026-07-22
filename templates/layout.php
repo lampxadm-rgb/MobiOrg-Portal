@@ -155,6 +155,12 @@ $currentLocale = \App\Core\Translator::getLocale();
                                     <?= htmlspecialchars(trans('admin_uex.title')) ?>
                                 </a>
                             </li>
+                            <li class="nav-item">
+                                <a class="nav-link" href="/admin/image">
+                                    <i class="bi bi-stack"></i>
+                                    <?= htmlspecialchars(trans('admin_image.title')) ?>
+                                </a>
+                            </li>
                         <?php endif; ?>
                         <li class="nav-item dropdown">
                             <a class="nav-link dropdown-toggle d-flex align-items-center" href="#" id="userDropdown" role="button" data-bs-toggle="dropdown">

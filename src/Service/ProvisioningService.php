@@ -207,14 +207,13 @@ class ProvisioningService
         $this->orgService()->updateContainerInfo($orgId, '', 80);
         $steps[] = ['step' => 'state', 'success' => true, 'message' => 'deprovisioned'];
 
-        // 4. Clear stale provision/rebuild status files so the Provisioning
+        // 4. Clear stale provision status files so the Provisioning
         //    tab on the detail page no longer shows a leftover "success"
         //    (or "running") alert from the previous provisioning run. Without
         //    this, getProvisionStatus() would keep reading the old status file
         //    and the page would display "Organization provisioned successfully.
         //    Container is running." even after deprovisioning.
         $this->clearProvisionStatus($org['slug']);
-        $this->clearRebuildStatus($org['slug']);
 
         return [
             'success' => true,
@@ -520,56 +519,110 @@ class ProvisioningService
         return $result;
     }
 
+    // =========================================================================
+    // Base image management (global — image is shared across all org containers)
+    // =========================================================================
+
     /**
-     * Rebuild the base Docker image (picks up new entrypoint.sh, setup_db.sql, update_db.sql)
-     * and recreate the container with the new image. Volumes are preserved (DB data safe).
+     * The shared base image name used by all org containers.
+     */
+    private const BASE_IMAGE_NAME = 'dsc-instance:base';
+
+    /**
+     * Check whether the base Docker image exists.
      *
-     * Runs asynchronously in the background via nohup to avoid blocking PHP-FPM workers.
-     * Output is logged to /tmp/dsc-rebuild-{slug}.log.
-     * Status is tracked in /tmp/dsc-rebuild-{slug}.status.
+     * @return bool True if dsc-instance:base exists
+     */
+    public function imageExists(): bool
+    {
+        $cmd = sprintf(
+            'sudo docker image inspect %s >/dev/null 2>&1',
+            escapeshellarg(self::BASE_IMAGE_NAME)
+        );
+        $result = $this->executeCommand($cmd);
+        return $result['success'];
+    }
+
+    /**
+     * Get information about the base Docker image.
      *
-     * @param string $slug Org slug
+     * Runs `docker image inspect` and returns the image ID (sha256), creation
+     * timestamp, and size in bytes.
+     *
+     * @return array{id: string, created: string, size: int}|null Image info or null if not found
+     */
+    public function getImageInfo(): ?array
+    {
+        $cmd = sprintf(
+            "sudo docker image inspect --format='{{.Id}}|{{.Created}}|{{.Size}}' %s 2>&1",
+            escapeshellarg(self::BASE_IMAGE_NAME)
+        );
+        $result = $this->executeCommand($cmd);
+
+        if (!$result['success']) {
+            return null;
+        }
+
+        $output = trim($result['output']);
+        if ($output === '') {
+            return null;
+        }
+
+        $parts = explode('|', $output, 3);
+        if (count($parts) < 3) {
+            return null;
+        }
+
+        return [
+            'id'      => $parts[0],
+            'created' => $parts[1],
+            'size'    => (int)$parts[2],
+        ];
+    }
+
+    /**
+     * Rebuild the shared base Docker image (build-only, no container recreation).
+     *
+     * Runs asynchronously in the background via nohup. The build picks up
+     * changes to entrypoint.sh, setup_db.sql, and update_db.sql (files baked
+     * into the image). Existing containers continue running with the old image
+     * until "Apply to all" is invoked (or individual Reprovision is used).
+     *
+     * Uses the same /tmp/dsc-build.lock as the bot rebuild — BuildKit allows
+     * only one concurrent build connection, so they must serialize.
+     *
+     * Status files: /tmp/dsc-image-rebuild.{status,log,pid,sh}
+     *
      * @return array{success: bool, output: string, exit_code: int}
      */
-    public function rebuildImage(string $slug): array
+    public function rebuildBaseImage(): array
     {
-        $dockerDir   = $this->getDockerDir();
-        $instanceDir = $this->getInstancesDir() . '/' . $slug;
-        $logFile     = "/tmp/dsc-rebuild-{$slug}.log";
-        $statusFile  = "/tmp/dsc-rebuild-{$slug}.status";
-        $pidFile     = "/tmp/dsc-rebuild-{$slug}.pid";
-        $scriptFile  = "/tmp/dsc-rebuild-{$slug}.sh";
-        $buildLock   = '/tmp/dsc-build.lock';
+        $dockerDir  = $this->getDockerDir();
+        $logFile    = '/tmp/dsc-image-rebuild.log';
+        $statusFile = '/tmp/dsc-image-rebuild.status';
+        $pidFile    = '/tmp/dsc-image-rebuild.pid';
+        $scriptFile = '/tmp/dsc-image-rebuild.sh';
+        $buildLock  = '/tmp/dsc-build.lock';
 
-        // Clear any residual status from a previous rebuild so that the
-        // immediate getRebuildStatus() read in the controller (right after
-        // this method returns) cannot observe a stale 'success'/'failed'
-        // before the background script writes 'running'.
-        $this->clearRebuildStatus($slug);
+        // Clear residual status from a previous rebuild
+        $this->clearBaseImageRebuildStatus();
 
-        // Lock guard: reject if a rebuild is already in progress for this org
-        $currentStatus = $this->getRebuildStatus($slug);
+        // Lock guard: reject if a rebuild is already in progress
+        $currentStatus = $this->getBaseImageRebuildStatus();
         if ($currentStatus['status'] === 'running') {
             return [
                 'success'   => false,
-                'output'    => trans('org.rebuild_already_running'),
+                'output'    => trans('admin_image.rebuild_already_running'),
                 'exit_code' => 1,
             ];
         }
 
-        // Write a small script that runs build + recreate in the background.
-        // IMPORTANT: use \$ to escape shell variables from PHP heredoc interpolation.
-        //
-        // flock serializes docker build across orgs (BuildKit allows only one
-        // concurrent build connection). timeout 600 prevents a stuck build from
-        // holding the lock forever. docker builder prune clears stale BuildKit
-        // frontend cache that can cause connection errors (--filter type=frontend
-        // preserves apt layer cache, so rebuild stays fast).
+        // Build-only script (no docker compose up — that's a separate "apply" action)
         $script = <<<BASH
 #!/bin/bash
 echo "running" > "{$statusFile}"
 echo \$\$ > "{$pidFile}"
-echo "=== Rebuild started at \$(date) ===" > "{$logFile}"
+echo "=== Base image rebuild started at \$(date) ===" > "{$logFile}"
 echo "" >> "{$logFile}"
 
 (
@@ -584,13 +637,8 @@ echo "" >> "{$logFile}"
     BUILD_EXIT=\$?
     echo "" >> "{$logFile}"
 
-    echo "--- Step 2: docker compose up --force-recreate ---" >> "{$logFile}"
-    cd {$instanceDir} && sudo docker compose up -d --force-recreate >> "{$logFile}" 2>&1
-    COMPOSE_EXIT=\$?
-    echo "" >> "{$logFile}"
-
-    echo "=== Rebuild finished at \$(date) (build_exit=\$BUILD_EXIT, compose_exit=\$COMPOSE_EXIT) ===" >> "{$logFile}"
-    if [ \$BUILD_EXIT -eq 0 ] && [ \$COMPOSE_EXIT -eq 0 ]; then
+    echo "=== Base image rebuild finished at \$(date) (build_exit=\$BUILD_EXIT) ===" >> "{$logFile}"
+    if [ \$BUILD_EXIT -eq 0 ]; then
         echo "success" > "{$statusFile}"
     else
         echo "failed" > "{$statusFile}"
@@ -601,12 +649,9 @@ BASH;
         file_put_contents($scriptFile, $script);
         chmod($scriptFile, 0755);
 
-        // Pre-write the status synchronously BEFORE launching the background
-        // script. This eliminates the race where the controller's immediate
-        // getRebuildStatus() read could return 'none' (or a stale terminal
-        // state) before the bash script's first `echo "running"` ran. The
-        // script will overwrite both files with the real bash PID ($$)
-        // almost immediately, which is more accurate for the stale-PID check.
+        // Pre-write status synchronously to eliminate the race where the
+        // controller's immediate getBaseImageRebuildStatus() read could return
+        // 'none' before the bash script writes 'running'.
         file_put_contents($statusFile, "running\n");
         file_put_contents($pidFile, getmypid() . "\n");
 
@@ -614,29 +659,27 @@ BASH;
         $cmd = sprintf('nohup %s > /dev/null 2>&1 &', escapeshellarg($scriptFile));
         $this->executeCommand($cmd);
 
-        // Return immediately — the build is running in the background
         return [
             'success'   => true, // means "started successfully", not "build completed"
-            'output'    => "Rebuild started in background. Log: {$logFile}",
+            'output'    => "Base image rebuild started in background. Log: {$logFile}",
             'exit_code' => 0,
         ];
     }
 
     /**
-     * Read the rebuild status for an org.
+     * Read the base image rebuild status.
      *
-     * Checks /tmp/dsc-rebuild-{slug}.status and the PID file. If the status
+     * Checks /tmp/dsc-image-rebuild.status and the PID file. If the status
      * is "running" but the PID process is no longer alive (stale), the status
      * is treated as "failed" and the status file is updated.
      *
-     * @param string $slug Org slug
      * @return array{status: string, log: string}
      */
-    public function getRebuildStatus(string $slug): array
+    public function getBaseImageRebuildStatus(): array
     {
-        $statusFile = "/tmp/dsc-rebuild-{$slug}.status";
-        $pidFile    = "/tmp/dsc-rebuild-{$slug}.pid";
-        $logFile    = "/tmp/dsc-rebuild-{$slug}.log";
+        $statusFile = '/tmp/dsc-image-rebuild.status';
+        $pidFile    = '/tmp/dsc-image-rebuild.pid';
+        $logFile    = '/tmp/dsc-image-rebuild.log';
 
         if (!is_file($statusFile)) {
             return ['status' => 'none', 'log' => ''];
@@ -644,15 +687,13 @@ BASH;
 
         $status = trim((string)file_get_contents($statusFile));
 
-        // Stale PID check: if status is "running" but the process is dead, mark as failed
+        // Stale PID check
         if ($status === 'running' && is_file($pidFile)) {
             $pid = (int)trim((string)file_get_contents($pidFile));
             if ($pid > 0) {
-                // kill -0 returns 0 if the process is alive, 1 if dead
                 $checkCmd = sprintf('kill -0 %d 2>&1', $pid);
                 $checkResult = $this->executeCommand($checkCmd);
                 if ($checkResult['exit_code'] !== 0) {
-                    // Process is dead — update status to "failed"
                     file_put_contents($statusFile, "failed\n");
                     $status = 'failed';
                 }
@@ -673,16 +714,15 @@ BASH;
     }
 
     /**
-     * Read the rebuild log file for an org (used by the logs tab).
+     * Read the base image rebuild log file (used by the logs tab).
      *
-     * @param string $slug Org slug
      * @param int $lines Number of lines to tail (default 100, max 500)
      * @return array{success: bool, output: string}
      */
-    public function getRebuildLog(string $slug, int $lines = 100): array
+    public function getBaseImageRebuildLog(int $lines = 100): array
     {
         $lines = max(1, min($lines, 500));
-        $logFile = "/tmp/dsc-rebuild-{$slug}.log";
+        $logFile = '/tmp/dsc-image-rebuild.log';
 
         if (!is_file($logFile)) {
             return ['success' => true, 'output' => ''];
@@ -699,18 +739,207 @@ BASH;
     }
 
     /**
-     * Clear rebuild status files for an org (cleanup after completion).
+     * Clear base image rebuild status files.
      *
-     * @param string $slug Org slug
      * @return void
      */
-    public function clearRebuildStatus(string $slug): void
+    public function clearBaseImageRebuildStatus(): void
     {
         $files = [
-            "/tmp/dsc-rebuild-{$slug}.status",
-            "/tmp/dsc-rebuild-{$slug}.log",
-            "/tmp/dsc-rebuild-{$slug}.pid",
-            "/tmp/dsc-rebuild-{$slug}.sh",
+            '/tmp/dsc-image-rebuild.status',
+            '/tmp/dsc-image-rebuild.log',
+            '/tmp/dsc-image-rebuild.pid',
+            '/tmp/dsc-image-rebuild.sh',
+        ];
+        foreach ($files as $file) {
+            if (is_file($file)) {
+                @unlink($file);
+            }
+        }
+    }
+
+    /**
+     * Apply the current base image to all active org containers.
+     *
+     * Runs asynchronously in the background. Iterates the given org slugs and
+     * recreates each container with `docker compose up -d --force-recreate`.
+     * Volumes (DB + code) are preserved — only the container is recreated,
+     * picking up the new base image.
+     *
+     * Uses a dedicated /tmp/dsc-apply.lock (separate from the build lock).
+     * Status files: /tmp/dsc-image-apply.{status,log,pid,sh}
+     *
+     * @param array<int, string> $slugs List of org slugs to recreate
+     * @return array{success: bool, output: string, exit_code: int}
+     */
+    public function applyImageToAll(array $slugs): array
+    {
+        $instancesDir = $this->getInstancesDir();
+        $logFile      = '/tmp/dsc-image-apply.log';
+        $statusFile   = '/tmp/dsc-image-apply.status';
+        $pidFile      = '/tmp/dsc-image-apply.pid';
+        $scriptFile   = '/tmp/dsc-image-apply.sh';
+        $applyLock    = '/tmp/dsc-apply.lock';
+
+        // Clear residual status
+        $this->clearApplyStatus();
+
+        // Lock guard: reject if an apply is already in progress
+        $currentStatus = $this->getApplyStatus();
+        if ($currentStatus['status'] === 'running') {
+            return [
+                'success'   => false,
+                'output'    => trans('admin_image.apply_already_running'),
+                'exit_code' => 1,
+            ];
+        }
+
+        if (empty($slugs)) {
+            return [
+                'success'   => false,
+                'output'    => trans('admin_image.apply_no_active'),
+                'exit_code' => 1,
+            ];
+        }
+
+        // Build the per-org recreate commands
+        $total = count($slugs);
+        $recreateCommands = '';
+        $i = 0;
+        foreach ($slugs as $slug) {
+            $i++;
+            $slugSafe = escapeshellarg($slug);
+            $dirSafe   = escapeshellarg($instancesDir . '/' . $slug);
+            $recreateCommands .= <<<BASH
+echo "--- Recreating {$slug} ({$i}/{$total}) ---" >> "{$logFile}"
+cd {$dirSafe} && sudo docker compose up -d --force-recreate >> "{$logFile}" 2>&1
+RECREATE_EXIT=\$?
+echo "" >> "{$logFile}"
+if [ \$RECREATE_EXIT -ne 0 ]; then
+    echo "WARNING: Recreate failed for {$slug} (exit=\$RECREATE_EXIT), continuing..." >> "{$logFile}"
+fi
+
+BASH;
+        }
+
+        $script = <<<BASH
+#!/bin/bash
+echo "running" > "{$statusFile}"
+echo \$\$ > "{$pidFile}"
+echo "=== Apply to all started at \$(date) ({$total} containers) ===" > "{$logFile}"
+echo "" >> "{$logFile}"
+
+(
+    flock -w 600 9 || { echo "failed" > "{$statusFile}"; exit 1; }
+
+{$recreateCommands}
+    echo "=== Apply to all finished at \$(date) ===" >> "{$logFile}"
+    echo "success" > "{$statusFile}"
+) 9>"{$applyLock}"
+BASH;
+
+        file_put_contents($scriptFile, $script);
+        chmod($scriptFile, 0755);
+
+        // Pre-write status synchronously
+        file_put_contents($statusFile, "running\n");
+        file_put_contents($pidFile, getmypid() . "\n");
+
+        // Launch in background
+        $cmd = sprintf('nohup %s > /dev/null 2>&1 &', escapeshellarg($scriptFile));
+        $this->executeCommand($cmd);
+
+        return [
+            'success'   => true, // means "started successfully", not "completed"
+            'output'    => "Apply started in background. Log: {$logFile}",
+            'exit_code' => 0,
+        ];
+    }
+
+    /**
+     * Read the apply-to-all status.
+     *
+     * Checks /tmp/dsc-image-apply.status and the PID file. If the status
+     * is "running" but the PID process is no longer alive (stale), the status
+     * is treated as "failed" and the status file is updated.
+     *
+     * @return array{status: string, log: string}
+     */
+    public function getApplyStatus(): array
+    {
+        $statusFile = '/tmp/dsc-image-apply.status';
+        $pidFile    = '/tmp/dsc-image-apply.pid';
+        $logFile    = '/tmp/dsc-image-apply.log';
+
+        if (!is_file($statusFile)) {
+            return ['status' => 'none', 'log' => ''];
+        }
+
+        $status = trim((string)file_get_contents($statusFile));
+
+        // Stale PID check
+        if ($status === 'running' && is_file($pidFile)) {
+            $pid = (int)trim((string)file_get_contents($pidFile));
+            if ($pid > 0) {
+                $checkCmd = sprintf('kill -0 %d 2>&1', $pid);
+                $checkResult = $this->executeCommand($checkCmd);
+                if ($checkResult['exit_code'] !== 0) {
+                    file_put_contents($statusFile, "failed\n");
+                    $status = 'failed';
+                }
+            }
+        }
+
+        $logTail = '';
+        if (is_file($logFile)) {
+            $logContent = file_get_contents($logFile);
+            if ($logContent !== false) {
+                $lines = explode("\n", $logContent);
+                $tailLines = array_slice($lines, -100);
+                $logTail = implode("\n", $tailLines);
+            }
+        }
+
+        return ['status' => $status, 'log' => $logTail];
+    }
+
+    /**
+     * Read the apply-to-all log file (used by the logs tab).
+     *
+     * @param int $lines Number of lines to tail (default 100, max 500)
+     * @return array{success: bool, output: string}
+     */
+    public function getApplyLog(int $lines = 100): array
+    {
+        $lines = max(1, min($lines, 500));
+        $logFile = '/tmp/dsc-image-apply.log';
+
+        if (!is_file($logFile)) {
+            return ['success' => true, 'output' => ''];
+        }
+
+        $content = file_get_contents($logFile);
+        if ($content === false) {
+            return ['success' => false, 'output' => 'Failed to read log file'];
+        }
+
+        $allLines = explode("\n", $content);
+        $tailLines = array_slice($allLines, -$lines);
+        return ['success' => true, 'output' => implode("\n", $tailLines)];
+    }
+
+    /**
+     * Clear apply-to-all status files.
+     *
+     * @return void
+     */
+    public function clearApplyStatus(): void
+    {
+        $files = [
+            '/tmp/dsc-image-apply.status',
+            '/tmp/dsc-image-apply.log',
+            '/tmp/dsc-image-apply.pid',
+            '/tmp/dsc-image-apply.sh',
         ];
         foreach ($files as $file) {
             if (is_file($file)) {
@@ -720,13 +949,13 @@ BASH;
     }
 
     // =========================================================================
-    // Async provisioning (mirrors rebuildImage() pattern)
+    // Async provisioning (mirrors rebuildBaseImage() pattern)
     // =========================================================================
 
     /**
      * Launch provisioning asynchronously for an org.
      *
-     * Mirrors rebuildImage(): writes a background shell script that calls
+     * Mirrors rebuildBaseImage(): writes a background shell script that calls
      * the PHP CLI entry point (bin/provision_org.php), launches it via nohup,
      * and returns immediately. The background process runs the full
      * synchronous provision() flow and writes status to
