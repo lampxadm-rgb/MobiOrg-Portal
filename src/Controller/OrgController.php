@@ -387,7 +387,12 @@ class OrgController extends Controller
         // Container last start/restart timestamp (dynamic Docker read)
         $containerStartedAt = $this->provisioningService()->getContainerStartedAt($org['slug'] ?? '');
 
-        $this->render('orgs/show', [
+        // Static orgs (config.is_static) use a simpler template — no
+        // provisioning/container/bot-status cards, no action buttons.
+        $orgConfig = json_decode($org['config'] ?? '{}', true) ?? [];
+        $isStatic  = (bool)($orgConfig['is_static'] ?? false);
+
+        $this->render($isStatic ? 'orgs/show_static' : 'orgs/show', [
             'pageTitle'         => trans('org.detail'),
             'org'                => $org,
             'admins'             => $admins,

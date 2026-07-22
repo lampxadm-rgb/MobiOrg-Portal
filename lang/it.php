@@ -70,6 +70,7 @@ return [
     'org.your' => 'Le tue Organizzazioni',
     'org.no_orgs' => 'Nessuna organizzazione ancora.',
     'org.detail' => 'Dettagli Organizzazione',
+    'org.static_notice' => "Questa è un'organizzazione statica — gestita manualmente (nessun container, nessun provisioning, nessun monitoraggio bot-status).",
     'org.status.pending' => 'In attesa',
     'org.status.active' => 'Attiva',
     'org.status.activate' => 'Attiva',

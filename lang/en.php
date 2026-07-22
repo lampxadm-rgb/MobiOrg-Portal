@@ -70,6 +70,7 @@ return [
     'org.your' => 'Your Organizations',
     'org.no_orgs' => 'No organizations yet.',
     'org.detail' => 'Organization Details',
+    'org.static_notice' => 'This is a static organization — managed manually (no container, no provisioning, no bot-status monitoring).',
     'org.status.pending' => 'Pending',
     'org.status.active' => 'Active',
     'org.status.activate' => 'Activate',
