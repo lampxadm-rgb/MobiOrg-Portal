@@ -1,0 +1,311 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Controller\Api;
+
+use App\Core\Controller;
+use App\Service\CollabService;
+
+/**
+ * Collab Controller — Organization collaboration system API endpoints.
+ *
+ * Auth: X-REGISTRY-KEY header + localhost/CIDR check (handled by
+ * Middleware::requireRegistryKey() in the router before dispatch), identical
+ * to the existing Registry API endpoints. These routes live under
+ * /api/registry/collab/* and are therefore covered by the same router-level
+ * port guard (only served on PORTAL_REGISTRY_PORT, default 82).
+ *
+ * Consumed by each org container's CollabClientService (cURL over the
+ * internal dsc-net network). No IP addresses or container connection details
+ * are ever returned — only org id + slug + name.
+ *
+ * All endpoints accept/return strict JSON.
+ */
+class CollabController extends Controller
+{
+    private CollabService $collabService;
+
+    public function __construct(CollabService $collabService)
+    {
+        $this->collabService = $collabService;
+    }
+
+    // -------------------------------------------------------------------------
+    // Settings
+    // -------------------------------------------------------------------------
+
+    /**
+     * GET /api/registry/collab/settings/{org_id}
+     */
+    public function getSettings(string $orgId): void
+    {
+        $id = $this->parseOrgId($orgId);
+        $this->jsonResponse($this->collabService->getSettings($id));
+    }
+
+    /**
+     * PUT /api/registry/collab/settings/{org_id}
+     *
+     * Body (JSON): { visibility, share_warehouses, share_trade, share_events,
+     *                shared_warehouses, description }
+     */
+    public function updateSettings(string $orgId): void
+    {
+        $id = $this->parseOrgId($orgId);
+        $body = $this->readJsonBody();
+
+        try {
+            $settings = $this->collabService->updateSettings($id, $body);
+            $this->jsonResponse(['success' => true, 'settings' => $settings]);
+        } catch (\InvalidArgumentException $e) {
+            $this->jsonResponse(['error' => trans($e->getMessage())], 400);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Discovery
+    // -------------------------------------------------------------------------
+
+    /**
+     * GET /api/registry/collab/resolve/{slug}
+     *
+     * Resolves an org slug to its portal org id. Used by the container client
+     * to discover its own org id at startup.
+     */
+    public function resolveBySlug(string $slug): void
+    {
+        $slug = trim($slug);
+        if ($slug === '') {
+            $this->jsonResponse(['error' => trans('collab.errors.invalid_org_id')], 400);
+        }
+        $result = $this->collabService->resolveOrgBySlug($slug);
+        if ($result === null) {
+            $this->jsonResponse(['error' => trans('collab.errors.org_not_found')], 404);
+        }
+        $this->jsonResponse($result);
+    }
+
+    /**
+     * GET /api/registry/collab/discovery/{org_id}
+     *
+     * Returns the list of orgs available for collaboration (open + accepted
+     * friends). Never includes IP addresses.
+     */
+    public function discovery(string $orgId): void
+    {
+        $id = $this->parseOrgId($orgId);
+
+        try {
+            $orgs = $this->collabService->discovery($id);
+            $this->jsonResponse(['orgs' => $orgs]);
+        } catch (\InvalidArgumentException $e) {
+            $this->jsonResponse(['error' => trans($e->getMessage())], 400);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Friends
+    // -------------------------------------------------------------------------
+
+    /**
+     * GET /api/registry/collab/friends/{org_id}
+     */
+    public function listFriends(string $orgId): void
+    {
+        $id = $this->parseOrgId($orgId);
+        $this->jsonResponse(['friends' => $this->collabService->listFriends($id)]);
+    }
+
+    /**
+     * POST /api/registry/collab/friends/{org_id}
+     *
+     * Body (JSON): { friend_org_id: int } OR { friend_slug: string }
+     */
+    public function inviteFriend(string $orgId): void
+    {
+        $id = $this->parseOrgId($orgId);
+        $body = $this->readJsonBody();
+
+        $friendOrgId = null;
+        if (isset($body['friend_org_id'])) {
+            $friendOrgId = (int)$body['friend_org_id'];
+        } elseif (isset($body['friend_slug'])) {
+            $friendOrgId = $this->collabService->resolveOrgIdBySlug((string)$body['friend_slug']);
+            if ($friendOrgId === null) {
+                $this->jsonResponse(['error' => trans('collab.errors.org_not_found')], 404);
+            }
+        } else {
+            $this->jsonResponse(['error' => trans('collab.errors.invalid_friend_org_id')], 400);
+        }
+
+        try {
+            $friendship = $this->collabService->inviteFriend($id, $friendOrgId);
+            $this->jsonResponse(['success' => true, 'friendship' => $friendship]);
+        } catch (\InvalidArgumentException $e) {
+            $this->jsonResponse(['error' => trans($e->getMessage())], 400);
+        }
+    }
+
+    /**
+     * POST /api/registry/collab/friends/{org_id}/respond
+     *
+     * Body (JSON): { friend_org_id: int, action: "accept"|"decline" }
+     */
+    public function respondToInvitation(string $orgId): void
+    {
+        $id = $this->parseOrgId($orgId);
+        $body = $this->readJsonBody();
+
+        $friendOrgId = (int)($body['friend_org_id'] ?? 0);
+        if ($friendOrgId <= 0) {
+            $this->jsonResponse(['error' => trans('collab.errors.invalid_friend_org_id')], 400);
+        }
+
+        $action = $body['action'] ?? '';
+        try {
+            if ($action === 'accept') {
+                $this->collabService->acceptFriendInvitation($id, $friendOrgId);
+            } elseif ($action === 'decline') {
+                $this->collabService->declineFriendInvitation($id, $friendOrgId);
+            } else {
+                throw new \InvalidArgumentException('collab.errors.invalid_response');
+            }
+            $this->jsonResponse(['success' => true]);
+        } catch (\InvalidArgumentException $e) {
+            $this->jsonResponse(['error' => trans($e->getMessage())], 400);
+        }
+    }
+
+    /**
+     * DELETE /api/registry/collab/friends/{org_id}/{friend_org_id}
+     *
+     * Note: PHP's built-in server / Apache does not expose DELETE bodies
+     * easily; this endpoint also accepts POST with a JSON body containing
+     * { friend_org_id } for compatibility. The router registers it as a
+     * dynamic POST route.
+     */
+    public function removeFriend(string $orgId, string $friendOrgId): void
+    {
+        $id = $this->parseOrgId($orgId);
+        $fid = $this->parseOrgId($friendOrgId);
+
+        $this->collabService->removeFriend($id, $fid);
+        $this->jsonResponse(['success' => true]);
+    }
+
+    // -------------------------------------------------------------------------
+    // Requests
+    // -------------------------------------------------------------------------
+
+    /**
+     * POST /api/registry/collab/requests
+     *
+     * Body (JSON): { from_org_id, to_org_id?, request_type, message? }
+     * to_org_id omitted/null = broadcast to all open orgs.
+     */
+    public function createRequest(): void
+    {
+        $body = $this->readJsonBody();
+
+        try {
+            $request = $this->collabService->createRequest($body);
+            $this->jsonResponse(['success' => true, 'request' => $request], 201);
+        } catch (\InvalidArgumentException $e) {
+            $this->jsonResponse(['error' => trans($e->getMessage())], 400);
+        }
+    }
+
+    /**
+     * GET /api/registry/collab/requests/incoming/{org_id}?mark_notified=1
+     *
+     * If mark_notified=1, returns only newly-notified requests and atomically
+     * marks them as notified (notified_at = NOW()). Otherwise returns all
+     * pending incoming requests.
+     */
+    public function listIncomingRequests(string $orgId): void
+    {
+        $id = $this->parseOrgId($orgId);
+        $markNotified = ($_GET['mark_notified'] ?? '0') === '1';
+
+        $requests = $this->collabService->listIncomingRequests($id, $markNotified);
+        $this->jsonResponse(['requests' => $requests]);
+    }
+
+    /**
+     * GET /api/registry/collab/requests/outgoing/{org_id}
+     */
+    public function listOutgoingRequests(string $orgId): void
+    {
+        $id = $this->parseOrgId($orgId);
+        $this->jsonResponse(['requests' => $this->collabService->listOutgoingRequests($id)]);
+    }
+
+    /**
+     * GET /api/registry/collab/requests/count/{org_id}
+     *
+     * Lightweight endpoint returning the count of pending (unnotified)
+     * incoming requests — used by the dashboard polling widget.
+     */
+    public function countPendingRequests(string $orgId): void
+    {
+        $id = $this->parseOrgId($orgId);
+        $this->jsonResponse(['count' => $this->collabService->countPendingRequests($id)]);
+    }
+
+    /**
+     * POST /api/registry/collab/requests/{request_id}/respond
+     *
+     * Body (JSON): { org_id, response: "accepted"|"declined", message? }
+     */
+    public function respondToRequest(string $requestId): void
+    {
+        $rid = (int)$requestId;
+        if ($rid <= 0) {
+            $this->jsonResponse(['error' => trans('collab.errors.request_not_found')], 400);
+        }
+
+        $body = $this->readJsonBody();
+        $orgId = (int)($body['org_id'] ?? 0);
+        if ($orgId <= 0) {
+            $this->jsonResponse(['error' => trans('collab.errors.invalid_org_id')], 400);
+        }
+        $response = $body['response'] ?? '';
+        $message = (string)($body['message'] ?? '');
+
+        try {
+            $result = $this->collabService->respondToRequest($rid, $orgId, $response, $message);
+            $this->jsonResponse(['success' => true, 'response' => $result]);
+        } catch (\InvalidArgumentException $e) {
+            $this->jsonResponse(['error' => trans($e->getMessage())], 400);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Helpers
+    // -------------------------------------------------------------------------
+
+    /**
+     * Parse and validate a positive integer org ID from the URL.
+     */
+    private function parseOrgId(string $orgId): int
+    {
+        if ($orgId === '' || !ctype_digit($orgId)) {
+            $this->jsonResponse(['error' => trans('collab.errors.invalid_org_id')], 400);
+        }
+        return (int)$orgId;
+    }
+
+    /**
+     * Read and decode the JSON request body.
+     */
+    private function readJsonBody(): array
+    {
+        $raw = file_get_contents('php://input');
+        $data = json_decode($raw, true);
+        if (!is_array($data)) {
+            $this->jsonResponse(['error' => trans('api.errors.invalid_json')], 400);
+        }
+        return $data;
+    }
+}

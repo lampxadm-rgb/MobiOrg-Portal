@@ -1,0 +1,818 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Service;
+
+use App\Core\CollabDatabase;
+use App\Core\Database;
+use PDO;
+use PDOException;
+
+/**
+ * CollabService — Organization collaboration system business logic.
+ *
+ * Backed by the dedicated collab_db database (CollabDatabase singleton). All
+ * writes validate that referenced org ids correspond to active orgs in the
+ * portal_db (cross-database validation at the application layer — PostgreSQL
+ * does not support FKs across databases).
+ *
+ * Security: no IP addresses or container connection details are ever stored
+ * or returned. Only org ids and resolved slug/name pairs are exposed.
+ */
+class CollabService
+{
+    private ?CollabDatabase $collabDb;
+    private ?Database $portalDb;
+    private ?OrgService $orgService;
+
+    /** Request types allowed in collab_requests. */
+    public const REQUEST_TYPES = ['warehouse_share', 'trade_inquiry', 'event_invite', 'general'];
+
+    /** Visibility modes for collab_settings. */
+    public const VISIBILITY_OPEN        = 'open';
+    public const VISIBILITY_FRIENDS_ONLY = 'friends_only';
+    public const VISIBILITY_CLOSED      = 'closed';
+
+    public function __construct(
+        ?CollabDatabase $collabDb = null,
+        ?Database $portalDb = null,
+        ?OrgService $orgService = null
+    ) {
+        $this->collabDb   = $collabDb;
+        $this->portalDb   = $portalDb;
+        $this->orgService = $orgService;
+    }
+
+    // -------------------------------------------------------------------------
+    // Lazy DB getters
+    // -------------------------------------------------------------------------
+
+    private function collabDb(): CollabDatabase
+    {
+        return $this->collabDb ??= CollabDatabase::getInstance();
+    }
+
+    private function orgService(): OrgService
+    {
+        return $this->orgService ??= new OrgService();
+    }
+
+    // -------------------------------------------------------------------------
+    // Org validation (cross-database check against portal_db.orgs)
+    // -------------------------------------------------------------------------
+
+    /**
+     * Validate that an org id exists, is active and fully provisioned.
+     */
+    public function orgIsActive(int $orgId): bool
+    {
+        $org = $this->orgService()->getOrgById($orgId);
+        if ($org === null) {
+            return false;
+        }
+        return $org['status'] === 'active'
+            && $org['provisioning_state'] === 'active';
+    }
+
+    /**
+     * Resolve an org id to a minimal {id, slug, name} array.
+     * Returns null if the org does not exist.
+     */
+    public function resolveOrg(int $orgId): ?array
+    {
+        $org = $this->orgService()->getOrgById($orgId);
+        if ($org === null) {
+            return null;
+        }
+        return [
+            'id'   => (int)$org['id'],
+            'slug' => $org['slug'],
+            'name' => $org['name'],
+        ];
+    }
+
+    /**
+     * Resolve a slug to an org id (for friend invites by slug).
+     */
+    public function resolveOrgIdBySlug(string $slug): ?int
+    {
+        $org = $this->orgService()->getOrgBySlug($slug);
+        return $org !== null ? (int)$org['id'] : null;
+    }
+
+    /**
+     * Resolve the org id for a container by its slug and validate it is active.
+     * Used by the container client to discover its own portal org id.
+     *
+     * @return array{org_id: int}|null
+     */
+    public function resolveOrgBySlug(string $slug): ?array
+    {
+        $org = $this->orgService()->getOrgBySlug($slug);
+        if ($org === null) {
+            return null;
+        }
+        // Return the id regardless of status so the container knows its id;
+        // individual operations validate active status separately.
+        return ['org_id' => (int)$org['id']];
+    }
+
+    /**
+     * Resolve multiple org ids to {id, slug, name} arrays (for lists).
+     *
+     * @param int[] $orgIds
+     * @return array<int, array{id: int, slug: string, name: string}>
+     */
+    private function resolveOrgs(array $orgIds): array
+    {
+        $orgIds = array_values(array_unique(array_filter($orgIds, 'is_int')));
+        if (empty($orgIds)) {
+            return [];
+        }
+        $out = [];
+        foreach ($orgIds as $id) {
+            $resolved = $this->resolveOrg($id);
+            if ($resolved !== null) {
+                $out[$id] = $resolved;
+            }
+        }
+        return $out;
+    }
+
+    // -------------------------------------------------------------------------
+    // Settings
+    // -------------------------------------------------------------------------
+
+    /**
+     * Get the collaboration settings for an org (creates defaults if missing).
+     */
+    public function getSettings(int $orgId): array
+    {
+        $pdo = $this->collabDb()->getConnection();
+        $stmt = $pdo->prepare(
+            'SELECT org_id, visibility, share_warehouses, share_trade,
+                    share_events, shared_warehouses, description, updated_at
+             FROM collab_settings
+             WHERE org_id = :org_id'
+        );
+        $stmt->execute([':org_id' => $orgId]);
+        $row = $stmt->fetch();
+
+        if ($row === false) {
+            return [
+                'org_id'           => $orgId,
+                'visibility'       => self::VISIBILITY_CLOSED,
+                'share_warehouses' => false,
+                'share_trade'      => false,
+                'share_events'     => false,
+                'shared_warehouses'=> [],
+                'description'      => '',
+                'updated_at'       => null,
+            ];
+        }
+
+        return [
+            'org_id'           => (int)$row['org_id'],
+            'visibility'       => $row['visibility'],
+            'share_warehouses' => (bool)$row['share_warehouses'],
+            'share_trade'      => (bool)$row['share_trade'],
+            'share_events'     => (bool)$row['share_events'],
+            'shared_warehouses'=> json_decode($row['shared_warehouses'] ?? '[]', true) ?: [],
+            'description'      => $row['description'] ?? '',
+            'updated_at'       => $row['updated_at'],
+        ];
+    }
+
+    /**
+     * Update (upsert) the collaboration settings for an org.
+     *
+     * @param array $data visibility, share_warehouses, share_trade,
+     *                    share_events, shared_warehouses, description
+     */
+    public function updateSettings(int $orgId, array $data): array
+    {
+        if (!$this->orgIsActive($orgId)) {
+            throw new \InvalidArgumentException('collab.errors.org_not_active');
+        }
+
+        $visibility = $data['visibility'] ?? self::VISIBILITY_CLOSED;
+        if (!in_array($visibility, [self::VISIBILITY_OPEN, self::VISIBILITY_FRIENDS_ONLY, self::VISIBILITY_CLOSED], true)) {
+            throw new \InvalidArgumentException('collab.errors.invalid_visibility');
+        }
+
+        $shareWarehouses = (bool)($data['share_warehouses'] ?? false);
+        $shareTrade      = (bool)($data['share_trade'] ?? false);
+        $shareEvents     = (bool)($data['share_events'] ?? false);
+
+        $sharedWarehouses = $data['shared_warehouses'] ?? [];
+        if (!is_array($sharedWarehouses)) {
+            $sharedWarehouses = [];
+        }
+        // Sanitize: keep only string values
+        $sharedWarehouses = array_values(array_filter($sharedWarehouses, 'is_string'));
+
+        $description = trim((string)($data['description'] ?? ''));
+        if (mb_strlen($description) > 500) {
+            $description = mb_substr($description, 0, 500);
+        }
+
+        $pdo = $this->collabDb()->getConnection();
+        $stmt = $pdo->prepare(
+            'INSERT INTO collab_settings
+                (org_id, visibility, share_warehouses, share_trade, share_events,
+                 shared_warehouses, description, updated_at)
+             VALUES (:org_id, :visibility, :sw, :st, :se, :swh, :desc, NOW())
+             ON CONFLICT (org_id) DO UPDATE SET
+                visibility       = EXCLUDED.visibility,
+                share_warehouses = EXCLUDED.share_warehouses,
+                share_trade      = EXCLUDED.share_trade,
+                share_events     = EXCLUDED.share_events,
+                shared_warehouses= EXCLUDED.shared_warehouses,
+                description     = EXCLUDED.description,
+                updated_at      = NOW()'
+        );
+        $stmt->execute([
+            ':org_id'     => $orgId,
+            ':visibility' => $visibility,
+            // PDO with native prepared statements (EMULATE_PREPARES=false) sends
+            // PHP false as an empty string which PostgreSQL rejects for boolean
+            // columns. Cast to 't'/'f' PostgreSQL boolean literals.
+            ':sw'         => $shareWarehouses ? 't' : 'f',
+            ':st'         => $shareTrade ? 't' : 'f',
+            ':se'         => $shareEvents ? 't' : 'f',
+            ':swh'        => json_encode($sharedWarehouses),
+            ':desc'       => $description,
+        ]);
+
+        return $this->getSettings($orgId);
+    }
+
+    // -------------------------------------------------------------------------
+    // Friends
+    // -------------------------------------------------------------------------
+
+    /**
+     * List friends of an org (both invited-by and invited-to, all statuses).
+     * Returns an array of friend entries with resolved slug/name.
+     *
+     * For accepted friendships there are two rows (one per direction) — we
+     * deduplicate so each friend appears only once in the list. For pending
+     * invitations there is only one row (the inviter's), shown with the
+     * appropriate direction.
+     */
+    public function listFriends(int $orgId): array
+    {
+        $pdo = $this->collabDb()->getConnection();
+        $stmt = $pdo->prepare(
+            'SELECT id, org_id, friend_org_id, status, invited_at, accepted_at
+             FROM collab_friends
+             WHERE org_id = :org_id OR friend_org_id = :org_id2
+             ORDER BY updated_at DESC'
+        );
+        $stmt->execute([':org_id' => $orgId, ':org_id2' => $orgId]);
+        $rows = $stmt->fetchAll();
+
+        $out = [];
+        $seen = []; // dedup by the "other" org id — one entry per friend
+        foreach ($rows as $row) {
+            $otherId = (int)$row['org_id'] === $orgId
+                ? (int)$row['friend_org_id']
+                : (int)$row['org_id'];
+
+            if (isset($seen[$otherId])) {
+                continue; // already shown this friend (dedup accepted bidirectional rows)
+            }
+            $seen[$otherId] = true;
+
+            $resolved = $this->resolveOrg($otherId);
+            if ($resolved === null) {
+                continue; // org deleted — skip
+            }
+
+            $out[] = [
+                'friendship_id' => (int)$row['id'],
+                'friend_org'     => $resolved,
+                'status'         => $row['status'],
+                'direction'      => (int)$row['org_id'] === $orgId ? 'outgoing' : 'incoming',
+                'invited_at'     => $row['invited_at'],
+                'accepted_at'    => $row['accepted_at'],
+            ];
+        }
+        return $out;
+    }
+
+    /**
+     * Invite another org as a friend.
+     *
+     * Creates a pending row org_id → friend_org_id. If a reverse invitation
+     * already exists (friend_org_id → org_id, pending), accepting it instead
+     * creates both accepted rows.
+     */
+    public function inviteFriend(int $orgId, int $friendOrgId): array
+    {
+        if (!$this->orgIsActive($orgId)) {
+            throw new \InvalidArgumentException('collab.errors.org_not_active');
+        }
+        if ($orgId === $friendOrgId) {
+            throw new \InvalidArgumentException('collab.errors.cannot_friend_self');
+        }
+        if (!$this->orgIsActive($friendOrgId)) {
+            throw new \InvalidArgumentException('collab.errors.friend_not_active');
+        }
+
+        $pdo = $this->collabDb()->getConnection();
+
+        // Check if already friends (either direction, accepted)
+        $existing = $this->getFriendship($orgId, $friendOrgId);
+        if ($existing !== null) {
+            if ($existing['status'] === 'accepted') {
+                throw new \InvalidArgumentException('collab.errors.already_friends');
+            }
+            if ($existing['org_id'] === $orgId) {
+                // Outgoing pending already exists — return it
+                return $existing;
+            }
+            // Incoming pending from friendOrgId → auto-accept on invite
+            $this->acceptFriendInvitation($orgId, $friendOrgId);
+            return $this->getFriendship($orgId, $friendOrgId);
+        }
+
+        $stmt = $pdo->prepare(
+            'INSERT INTO collab_friends (org_id, friend_org_id, status, invited_at)
+             VALUES (:org_id, :friend_org_id, :pending, NOW())'
+        );
+        $stmt->execute([
+            ':org_id'        => $orgId,
+            ':friend_org_id' => $friendOrgId,
+            ':pending'       => 'pending',
+        ]);
+
+        return $this->getFriendship($orgId, $friendOrgId);
+    }
+
+    /**
+     * Accept a pending friend invitation from $friendOrgId → $orgId.
+     * Creates the reciprocal accepted row org_id → friend_org_id.
+     */
+    public function acceptFriendInvitation(int $orgId, int $friendOrgId): void
+    {
+        $pdo = $this->collabDb()->getConnection();
+
+        // Mark the incoming invitation (friendOrgId → orgId) as accepted
+        $stmt = $pdo->prepare(
+            "UPDATE collab_friends
+             SET status = 'accepted', accepted_at = NOW()
+             WHERE org_id = :friend_org_id AND friend_org_id = :org_id
+               AND status = 'pending'"
+        );
+        $stmt->execute([':friend_org_id' => $friendOrgId, ':org_id' => $orgId]);
+
+        if ($stmt->rowCount() === 0) {
+            throw new \InvalidArgumentException('collab.errors.no_pending_invitation');
+        }
+
+        // Create / upgrade the reciprocal row (orgId → friendOrgId) to accepted
+        $stmt = $pdo->prepare(
+            "INSERT INTO collab_friends (org_id, friend_org_id, status, invited_at, accepted_at)
+             VALUES (:org_id, :friend_org_id, 'accepted', NOW(), NOW())
+             ON CONFLICT (org_id, friend_org_id) DO UPDATE SET
+                status = 'accepted', accepted_at = NOW()"
+        );
+        $stmt->execute([':org_id' => $orgId, ':friend_org_id' => $friendOrgId]);
+    }
+
+    /**
+     * Decline a pending friend invitation from $friendOrgId → $orgId.
+     * Removes the pending row.
+     */
+    public function declineFriendInvitation(int $orgId, int $friendOrgId): void
+    {
+        $pdo = $this->collabDb()->getConnection();
+        $stmt = $pdo->prepare(
+            "DELETE FROM collab_friends
+             WHERE org_id = :friend_org_id AND friend_org_id = :org_id
+               AND status = 'pending'"
+        );
+        $stmt->execute([':friend_org_id' => $friendOrgId, ':org_id' => $orgId]);
+    }
+
+    /**
+     * Remove a friend (delete both directional rows).
+     */
+    public function removeFriend(int $orgId, int $friendOrgId): void
+    {
+        $pdo = $this->collabDb()->getConnection();
+        $stmt = $pdo->prepare(
+            'DELETE FROM collab_friends
+             WHERE (org_id = :org_id AND friend_org_id = :friend_org_id)
+                OR (org_id = :friend_org_id2 AND friend_org_id = :org_id2)'
+        );
+        $stmt->execute([
+            ':org_id'         => $orgId,
+            ':friend_org_id'  => $friendOrgId,
+            ':friend_org_id2' => $friendOrgId,
+            ':org_id2'        => $orgId,
+        ]);
+    }
+
+    /**
+     * Check if two orgs are accepted friends (bidirectional).
+     */
+    private function areAcceptedFriends(int $orgId, int $friendOrgId): bool
+    {
+        $pdo = $this->collabDb()->getConnection();
+        $stmt = $pdo->prepare(
+            "SELECT COUNT(*) FROM collab_friends
+             WHERE org_id = :org_id AND friend_org_id = :friend_org_id
+               AND status = 'accepted'"
+        );
+        $stmt->execute([':org_id' => $orgId, ':friend_org_id' => $friendOrgId]);
+        return (int)$stmt->fetchColumn() > 0;
+    }
+
+    /**
+     * Get a single friendship row between two orgs (either direction).
+     */
+    private function getFriendship(int $orgId, int $friendOrgId): ?array
+    {
+        $pdo = $this->collabDb()->getConnection();
+        $stmt = $pdo->prepare(
+            'SELECT id, org_id, friend_org_id, status, invited_at, accepted_at
+             FROM collab_friends
+             WHERE (org_id = :org_id AND friend_org_id = :friend_org_id)
+                OR (org_id = :friend_org_id2 AND friend_org_id = :org_id2)
+             LIMIT 1'
+        );
+        $stmt->execute([
+            ':org_id'         => $orgId,
+            ':friend_org_id'  => $friendOrgId,
+            ':friend_org_id2' => $friendOrgId,
+            ':org_id2'        => $orgId,
+        ]);
+        $row = $stmt->fetch();
+        return $row !== false ? $row : null;
+    }
+
+    // -------------------------------------------------------------------------
+    // Discovery
+    // -------------------------------------------------------------------------
+
+    /**
+     * List orgs available for collaboration from the perspective of $orgId.
+     *
+     * - All orgs with visibility='open' (excluding self)
+     * - Orgs with visibility='friends_only' that are accepted friends of $orgId
+     * - Orgs with visibility='closed' are never shown
+     *
+     * Returns only {id, slug, name, share_*} — never IPs.
+     */
+    public function discovery(int $orgId): array
+    {
+        if (!$this->orgIsActive($orgId)) {
+            throw new \InvalidArgumentException('collab.errors.org_not_active');
+        }
+
+        $pdo = $this->collabDb()->getConnection();
+
+        // 1. All 'open' orgs (excluding self)
+        $stmt = $pdo->prepare(
+            'SELECT s.org_id, s.share_warehouses, s.share_trade, s.share_events,
+                    s.shared_warehouses, s.description
+             FROM collab_settings s
+             WHERE s.visibility = :open AND s.org_id <> :self
+             ORDER BY s.updated_at DESC'
+        );
+        $stmt->execute([':open' => self::VISIBILITY_OPEN, ':self' => $orgId]);
+        $rows = $stmt->fetchAll();
+
+        // 2. Accepted friends with visibility='friends_only'
+        $friendIds = $this->getAcceptedFriendOrgIds($orgId);
+        if (!empty($friendIds)) {
+            $placeholders = implode(',', array_fill(0, count($friendIds), '?'));
+            $stmt2 = $pdo->prepare(
+                "SELECT s.org_id, s.share_warehouses, s.share_trade, s.share_events,
+                        s.shared_warehouses, s.description
+                 FROM collab_settings s
+                 WHERE s.visibility = 'friends_only' AND s.org_id IN ($placeholders)
+                 ORDER BY s.updated_at DESC"
+            );
+            $stmt2->execute($friendIds);
+            foreach ($stmt2->fetchAll() as $fr) {
+                $rows[] = $fr;
+            }
+        }
+
+        $out = [];
+        foreach ($rows as $row) {
+            $resolved = $this->resolveOrg((int)$row['org_id']);
+            if ($resolved === null) {
+                continue;
+            }
+            $out[] = [
+                'org'              => $resolved,
+                'share_warehouses' => (bool)$row['share_warehouses'],
+                'share_trade'      => (bool)$row['share_trade'],
+                'share_events'     => (bool)$row['share_events'],
+                'shared_warehouses'=> json_decode($row['shared_warehouses'] ?? '[]', true) ?: [],
+                'description'      => $row['description'] ?? '',
+            ];
+        }
+        return $out;
+    }
+
+    /**
+     * Get the ids of all orgs that are accepted friends of $orgId.
+     *
+     * @return int[]
+     */
+    private function getAcceptedFriendOrgIds(int $orgId): array
+    {
+        $pdo = $this->collabDb()->getConnection();
+        $stmt = $pdo->prepare(
+            "SELECT friend_org_id FROM collab_friends
+             WHERE org_id = :org_id AND status = 'accepted'
+             UNION
+             SELECT org_id FROM collab_friends
+             WHERE friend_org_id = :org_id2 AND status = 'accepted'"
+        );
+        $stmt->execute([':org_id' => $orgId, ':org_id2' => $orgId]);
+        return array_map('intval', $stmt->fetchAll(PDO::FETCH_COLUMN));
+    }
+
+    // -------------------------------------------------------------------------
+    // Requests
+    // -------------------------------------------------------------------------
+
+    /**
+     * Create a collaboration request (targeted or broadcast).
+     *
+     * @param array $data from_org_id, to_org_id (nullable), request_type, message
+     * @return array The created request
+     */
+    public function createRequest(array $data): array
+    {
+        $fromOrgId = (int)($data['from_org_id'] ?? 0);
+        if (!$this->orgIsActive($fromOrgId)) {
+            throw new \InvalidArgumentException('collab.errors.org_not_active');
+        }
+
+        $toOrgId = isset($data['to_org_id']) && $data['to_org_id'] !== null
+            ? (int)$data['to_org_id']
+            : null;
+
+        if ($toOrgId !== null) {
+            if ($toOrgId === $fromOrgId) {
+                throw new \InvalidArgumentException('collab.errors.cannot_request_self');
+            }
+            if (!$this->orgIsActive($toOrgId)) {
+                throw new \InvalidArgumentException('collab.errors.target_not_active');
+            }
+            // Check the target's visibility allows this request
+            $targetSettings = $this->getSettings($toOrgId);
+            if ($targetSettings['visibility'] === self::VISIBILITY_CLOSED) {
+                throw new \InvalidArgumentException('collab.errors.target_closed');
+            }
+            if ($targetSettings['visibility'] === self::VISIBILITY_FRIENDS_ONLY
+                && !$this->areAcceptedFriends($fromOrgId, $toOrgId)) {
+                throw new \InvalidArgumentException('collab.errors.target_friends_only_not_friend');
+            }
+        }
+
+        $requestType = $data['request_type'] ?? 'general';
+        if (!in_array($requestType, self::REQUEST_TYPES, true)) {
+            throw new \InvalidArgumentException('collab.errors.invalid_request_type');
+        }
+
+        $message = trim((string)($data['message'] ?? ''));
+        if (mb_strlen($message) > 2000) {
+            $message = mb_substr($message, 0, 2000);
+        }
+
+        $expiresAt = null;
+        if (!empty($data['expires_at'])) {
+            $ts = strtotime($data['expires_at']);
+            if ($ts !== false) {
+                $expiresAt = date('Y-m-d H:i:s', $ts);
+            }
+        }
+
+        $pdo = $this->collabDb()->getConnection();
+        $stmt = $pdo->prepare(
+            'INSERT INTO collab_requests
+                (from_org_id, to_org_id, request_type, message, status,
+                 expires_at, created_at)
+             VALUES (:from, :to, :type, :msg, :pending, :exp, NOW())
+             RETURNING id, from_org_id, to_org_id, request_type, message,
+                       status, expires_at, notified_at, created_at'
+        );
+        $stmt->execute([
+            ':from'    => $fromOrgId,
+            ':to'      => $toOrgId,
+            ':type'    => $requestType,
+            ':msg'     => $message,
+            ':pending' => 'pending',
+            ':exp'     => $expiresAt,
+        ]);
+        $request = $stmt->fetch();
+
+        // For broadcast requests, deliver to all 'open' orgs (except sender).
+        // The delivery is implicit — recipients poll incoming requests where
+        // to_org_id IS NULL OR to_org_id = their org id. No fan-out rows needed.
+
+        return $this->formatRequest($request);
+    }
+
+    /**
+     * List requests sent by $orgId.
+     */
+    public function listOutgoingRequests(int $orgId): array
+    {
+        $pdo = $this->collabDb()->getConnection();
+        $stmt = $pdo->prepare(
+            'SELECT r.id, r.from_org_id, r.to_org_id, r.request_type, r.message,
+                    r.status, r.expires_at, r.notified_at, r.created_at
+             FROM collab_requests r
+             WHERE r.from_org_id = :org_id
+             ORDER BY r.created_at DESC'
+        );
+        $stmt->execute([':org_id' => $orgId]);
+        return $this->formatRequestList($stmt->fetchAll());
+    }
+
+    /**
+     * List requests received by $orgId (targeted + broadcast).
+     *
+     * @param bool $markNotified If true, atomically mark unnotified requests
+     *                           as notified (notified_at = NOW()) and return
+     *                           only the newly-notified ones. If false, return
+     *                           all pending requests.
+     */
+    public function listIncomingRequests(int $orgId, bool $markNotified = false): array
+    {
+        $pdo = $this->collabDb()->getConnection();
+
+        if ($markNotified) {
+            // Atomically mark pending requests as notified and return them.
+            // Broadcast (to_org_id IS NULL) delivered to all 'open' orgs — but
+            // only if the recipient has visibility open or is an accepted friend.
+            // For simplicity, broadcast requests are returned to every active org
+            // regardless of the recipient visibility (the sender already chose
+            // broadcast = open visibility target audience). The recipient UI
+            // can filter further if needed.
+            $stmt = $pdo->prepare(
+                "UPDATE collab_requests
+                 SET notified_at = NOW()
+                 WHERE status = 'pending'
+                   AND notified_at IS NULL
+                   AND (to_org_id = :org_id OR to_org_id IS NULL)
+                   AND from_org_id <> :org_id2
+                 RETURNING id, from_org_id, to_org_id, request_type, message,
+                           status, expires_at, notified_at, created_at"
+            );
+            $stmt->execute([':org_id' => $orgId, ':org_id2' => $orgId]);
+            $rows = $stmt->fetchAll();
+        } else {
+            $stmt = $pdo->prepare(
+                "SELECT r.id, r.from_org_id, r.to_org_id, r.request_type, r.message,
+                        r.status, r.expires_at, r.notified_at, r.created_at
+                 FROM collab_requests r
+                 WHERE r.status = 'pending'
+                   AND (r.to_org_id = :org_id OR r.to_org_id IS NULL)
+                   AND r.from_org_id <> :org_id2
+                 ORDER BY r.created_at DESC"
+            );
+            $stmt->execute([':org_id' => $orgId, ':org_id2' => $orgId]);
+            $rows = $stmt->fetchAll();
+        }
+
+        return $this->formatRequestList($rows);
+    }
+
+    /**
+     * Count pending (unnotified) incoming requests for an org.
+     */
+    public function countPendingRequests(int $orgId): int
+    {
+        $pdo = $this->collabDb()->getConnection();
+        $stmt = $pdo->prepare(
+            "SELECT COUNT(*) FROM collab_requests
+             WHERE status = 'pending'
+               AND notified_at IS NULL
+               AND (to_org_id = :org_id OR to_org_id IS NULL)
+               AND from_org_id <> :org_id2"
+        );
+        $stmt->execute([':org_id' => $orgId, ':org_id2' => $orgId]);
+        return (int)$stmt->fetchColumn();
+    }
+
+    /**
+     * Respond to a request (accept or decline).
+     *
+     * For targeted requests: updates the request status.
+     * For broadcast requests: records a response row (multiple orgs can respond).
+     */
+    public function respondToRequest(int $requestId, int $orgId, string $response, string $message = ''): array
+    {
+        if (!in_array($response, ['accepted', 'declined'], true)) {
+            throw new \InvalidArgumentException('collab.errors.invalid_response');
+        }
+        if (!$this->orgIsActive($orgId)) {
+            throw new \InvalidArgumentException('collab.errors.org_not_active');
+        }
+
+        $pdo = $this->collabDb()->getConnection();
+
+        // Fetch the request
+        $stmt = $pdo->prepare(
+            'SELECT id, from_org_id, to_org_id, status
+             FROM collab_requests WHERE id = :id'
+        );
+        $stmt->execute([':id' => $requestId]);
+        $request = $stmt->fetch();
+
+        if ($request === false) {
+            throw new \InvalidArgumentException('collab.errors.request_not_found');
+        }
+        if ($request['status'] !== 'pending') {
+            throw new \InvalidArgumentException('collab.errors.request_already_responded');
+        }
+
+        // Verify the org is a legitimate recipient
+        $isTargeted = $request['to_org_id'] !== null;
+        if ($isTargeted && (int)$request['to_org_id'] !== $orgId) {
+            throw new \InvalidArgumentException('collab.errors.not_request_recipient');
+        }
+        if ((int)$request['from_org_id'] === $orgId) {
+            throw new \InvalidArgumentException('collab.errors.cannot_respond_own_request');
+        }
+
+        // Record the response
+        $stmt = $pdo->prepare(
+            "INSERT INTO collab_request_responses (request_id, org_id, response, message)
+             VALUES (:req_id, :org_id, :response, :msg)
+             ON CONFLICT (request_id, org_id) DO UPDATE SET
+                response = EXCLUDED.response, message = EXCLUDED.message"
+        );
+        $stmt->execute([
+            ':req_id'   => $requestId,
+            ':org_id'   => $orgId,
+            ':response' => $response,
+            ':msg'      => $message,
+        ]);
+
+        // For targeted requests, update the request status directly
+        if ($isTargeted) {
+            $stmt = $pdo->prepare(
+                'UPDATE collab_requests SET status = :status WHERE id = :id'
+            );
+            $stmt->execute([':status' => $response, ':id' => $requestId]);
+        }
+        // For broadcast requests, the request stays 'pending' (other orgs
+        // can still respond). It will be marked 'expired' when expires_at
+        // passes (cron job, future) or never if no expiry.
+
+        return [
+            'request_id' => $requestId,
+            'org_id'     => $orgId,
+            'response'   => $response,
+            'message'    => $message,
+        ];
+    }
+
+    // -------------------------------------------------------------------------
+    // Formatting helpers
+    // -------------------------------------------------------------------------
+
+    /**
+     * Format a raw request row, resolving org names (never IPs).
+     */
+    private function formatRequest(array $row): array
+    {
+        $fromOrg = $this->resolveOrg((int)$row['from_org_id']);
+        $toOrg   = $row['to_org_id'] !== null
+            ? $this->resolveOrg((int)$row['to_org_id'])
+            : null;
+
+        return [
+            'id'           => (int)$row['id'],
+            'from_org'     => $fromOrg,
+            'to_org'       => $toOrg,
+            'is_broadcast' => $row['to_org_id'] === null,
+            'request_type' => $row['request_type'],
+            'message'      => $row['message'],
+            'status'       => $row['status'],
+            'expires_at'   => $row['expires_at'],
+            'notified_at'  => $row['notified_at'],
+            'created_at'   => $row['created_at'],
+        ];
+    }
+
+    /**
+     * Format a list of raw request rows.
+     */
+    private function formatRequestList(array $rows): array
+    {
+        return array_map([$this, 'formatRequest'], $rows);
+    }
+}

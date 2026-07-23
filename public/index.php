@@ -85,6 +85,22 @@ $container->singleton(\App\Controller\Api\RegistryController::class, function ($
     );
 });
 
+// Register CollabService (collaboration system — backed by collab_db)
+$container->singleton(\App\Service\CollabService::class, function ($c) {
+    return new \App\Service\CollabService(
+        null,
+        null,
+        $c->get(\App\Service\OrgService::class)
+    );
+});
+
+// Register CollabController (Api) with CollabService injected
+$container->singleton(\App\Controller\Api\CollabController::class, function ($c) {
+    return new \App\Controller\Api\CollabController(
+        $c->get(\App\Service\CollabService::class)
+    );
+});
+
 // Register RegistrationTokenService (singleton — token generation/validation)
 $container->singleton(\App\Service\RegistrationTokenService::class, function ($c) {
     return new \App\Service\RegistrationTokenService();
@@ -202,6 +218,11 @@ $routes = [
     'GET /api/registry/routing' => [\App\Controller\Api\RegistryController::class, 'routing'],
     'POST /api/registry/sso/consume' => [\App\Controller\Api\RegistryController::class, 'consumeSsoToken'],
 
+    // --- API: Registry → Collab (container → portal, collaboration system) ---
+    // These share the same /api/registry/ prefix so they inherit the port guard
+    // (port 82 only) and requireRegistryKey() auth.
+    'POST /api/registry/collab/requests' => [\App\Controller\Api\CollabController::class, 'createRequest'],
+
     // --- ORG MANAGEMENT ---
     'GET /orgs'         => [\App\Controller\OrgController::class, 'index'],
     'GET /org/register'  => [\App\Controller\OrgController::class, 'register'],
@@ -252,6 +273,66 @@ $dynamicRoutes = [
     // POST /api/registry/org/{guild_id}/config
     '#^POST /api/registry/org/(\d+)/config$#' => [
         \App\Controller\Api\RegistryController::class, 'updateConfig',
+        fn($m) => [$m[1]],
+    ],
+    // GET /api/registry/collab/settings/{org_id}
+    '#^GET /api/registry/collab/settings/(\d+)$#' => [
+        \App\Controller\Api\CollabController::class, 'getSettings',
+        fn($m) => [$m[1]],
+    ],
+    // PUT /api/registry/collab/settings/{org_id} (mapped as POST for PHP simplicity)
+    '#^POST /api/registry/collab/settings/(\d+)$#' => [
+        \App\Controller\Api\CollabController::class, 'updateSettings',
+        fn($m) => [$m[1]],
+    ],
+    // GET /api/registry/collab/discovery/{org_id}
+    '#^GET /api/registry/collab/discovery/(\d+)$#' => [
+        \App\Controller\Api\CollabController::class, 'discovery',
+        fn($m) => [$m[1]],
+    ],
+    // GET /api/registry/collab/resolve/{slug}
+    '#^GET /api/registry/collab/resolve/([A-Za-z0-9_-]+)$#' => [
+        \App\Controller\Api\CollabController::class, 'resolveBySlug',
+        fn($m) => [$m[1]],
+    ],
+    // GET /api/registry/collab/friends/{org_id}
+    '#^GET /api/registry/collab/friends/(\d+)$#' => [
+        \App\Controller\Api\CollabController::class, 'listFriends',
+        fn($m) => [$m[1]],
+    ],
+    // POST /api/registry/collab/friends/{org_id} — invite
+    '#^POST /api/registry/collab/friends/(\d+)$#' => [
+        \App\Controller\Api\CollabController::class, 'inviteFriend',
+        fn($m) => [$m[1]],
+    ],
+    // POST /api/registry/collab/friends/{org_id}/respond — accept/decline
+    '#^POST /api/registry/collab/friends/(\d+)/respond$#' => [
+        \App\Controller\Api\CollabController::class, 'respondToInvitation',
+        fn($m) => [$m[1]],
+    ],
+    // POST /api/registry/collab/friends/{org_id}/{friend_org_id}/remove
+    '#^POST /api/registry/collab/friends/(\d+)/(\d+)/remove$#' => [
+        \App\Controller\Api\CollabController::class, 'removeFriend',
+        fn($m) => [$m[1], $m[2]],
+    ],
+    // GET /api/registry/collab/requests/incoming/{org_id}
+    '#^GET /api/registry/collab/requests/incoming/(\d+)$#' => [
+        \App\Controller\Api\CollabController::class, 'listIncomingRequests',
+        fn($m) => [$m[1]],
+    ],
+    // GET /api/registry/collab/requests/outgoing/{org_id}
+    '#^GET /api/registry/collab/requests/outgoing/(\d+)$#' => [
+        \App\Controller\Api\CollabController::class, 'listOutgoingRequests',
+        fn($m) => [$m[1]],
+    ],
+    // GET /api/registry/collab/requests/count/{org_id}
+    '#^GET /api/registry/collab/requests/count/(\d+)$#' => [
+        \App\Controller\Api\CollabController::class, 'countPendingRequests',
+        fn($m) => [$m[1]],
+    ],
+    // POST /api/registry/collab/requests/{request_id}/respond
+    '#^POST /api/registry/collab/requests/(\d+)/respond$#' => [
+        \App\Controller\Api\CollabController::class, 'respondToRequest',
         fn($m) => [$m[1]],
     ],
     // GET /org/{id} — org detail

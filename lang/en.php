@@ -402,4 +402,25 @@ return [
 
     // Common actions
     'common.actions' => 'Actions',
+
+    // Collaboration system errors (collab.errors.*)
+    'collab.errors.org_not_active' => 'Organization is not active or not fully provisioned.',
+    'collab.errors.invalid_visibility' => 'Invalid visibility mode.',
+    'collab.errors.cannot_friend_self' => 'Cannot add your own organization as a friend.',
+    'collab.errors.friend_not_active' => 'The target organization is not active.',
+    'collab.errors.already_friends' => 'The two organizations are already friends.',
+    'collab.errors.no_pending_invitation' => 'No pending invitation found.',
+    'collab.errors.cannot_request_self' => 'Cannot send a request to your own organization.',
+    'collab.errors.target_not_active' => 'The target organization is not active.',
+    'collab.errors.target_closed' => 'The target organization does not accept collaboration requests.',
+    'collab.errors.target_friends_only_not_friend' => 'The target organization only accepts requests from friends.',
+    'collab.errors.invalid_request_type' => 'Invalid request type.',
+    'collab.errors.invalid_response' => 'Invalid response.',
+    'collab.errors.request_not_found' => 'Request not found.',
+    'collab.errors.request_already_responded' => 'This request has already been responded to.',
+    'collab.errors.not_request_recipient' => 'Your organization is not the recipient of this request.',
+    'collab.errors.cannot_respond_own_request' => 'Cannot respond to your own request.',
+    'collab.errors.invalid_org_id' => 'Invalid organization ID.',
+    'collab.errors.invalid_friend_org_id' => 'Invalid friend organization ID.',
+    'collab.errors.org_not_found' => 'Organization not found.',
 ];

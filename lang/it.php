@@ -402,4 +402,25 @@ return [
 
     // Azioni comuni
     'common.actions' => 'Azioni',
+
+    // Collaboration system errors (collab.errors.*)
+    'collab.errors.org_not_active' => 'L\'organizzazione non è attiva o non è completamente provisionata.',
+    'collab.errors.invalid_visibility' => 'Modalità di visibilità non valida.',
+    'collab.errors.cannot_friend_self' => 'Impossibile aggiungere la propria organizzazione come amica.',
+    'collab.errors.friend_not_active' => 'L\'organizzazione target non è attiva.',
+    'collab.errors.already_friends' => 'Le due organizzazioni sono già amiche.',
+    'collab.errors.no_pending_invitation' => 'Nessun invito in sospeso trovato.',
+    'collab.errors.cannot_request_self' => 'Impossibile inviare una richiesta alla propria organizzazione.',
+    'collab.errors.target_not_active' => 'L\'organizzazione target non è attiva.',
+    'collab.errors.target_closed' => 'L\'organizzazione target non accetta richieste di collaborazione.',
+    'collab.errors.target_friends_only_not_friend' => 'L\'organizzazione target accetta richieste solo dagli amici.',
+    'collab.errors.invalid_request_type' => 'Tipo di richiesta non valido.',
+    'collab.errors.invalid_response' => 'Risposta non valida.',
+    'collab.errors.request_not_found' => 'Richiesta non trovata.',
+    'collab.errors.request_already_responded' => 'Questa richiesta ha già ricevuto risposta.',
+    'collab.errors.not_request_recipient' => 'La tua organizzazione non è la destinataria di questa richiesta.',
+    'collab.errors.cannot_respond_own_request' => 'Impossibile rispondere alla propria richiesta.',
+    'collab.errors.invalid_org_id' => 'ID organizzazione non valido.',
+    'collab.errors.invalid_friend_org_id' => 'ID organizzazione amica non valido.',
+    'collab.errors.org_not_found' => 'Organizzazione non trovata.',
 ];
