@@ -27,3 +27,50 @@ ALTER TABLE discord_event_squads
 CREATE INDEX IF NOT EXISTS idx_discord_event_squads_starcomms_archive_uid
     ON discord_event_squads (starcomms_archive_uid)
     WHERE starcomms_archive_uid IS NOT NULL;
+
+-- ---------------------------------------------------------------------------
+-- Sposta db_backups + 13 tabelle archive_* nello schema dedicato `archive`.
+-- Idempotente: controlla information_schema prima di spostare. ALTER TABLE
+-- ... SET SCHEMA sposta automaticamente indici e FK nello schema di dest.
+-- La FK created_by su users(id) resta valida come FK cross-schema.
+-- ---------------------------------------------------------------------------
+CREATE SCHEMA IF NOT EXISTS archive;
+
+DO $$
+DECLARE
+    t TEXT;
+    tables_to_move TEXT[] := ARRAY[
+        'db_backups',
+        'archive_bank_transactions',
+        'archive_operations',
+        'archive_asset_logs',
+        'archive_assets',
+        'archive_user_credits',
+        'archive_users_vehicles',
+        'archive_discord_events',
+        'archive_discord_event_squads',
+        'archive_discord_event_squad_members',
+        'archive_discord_event_signups',
+        'archive_discord_event_assignments',
+        'archive_notifications',
+        'archive_system_logs'
+    ];
+    current_schema TEXT;
+BEGIN
+    FOREACH t IN ARRAY tables_to_move LOOP
+        SELECT table_schema INTO current_schema
+        FROM information_schema.tables
+        WHERE table_name = t
+          AND table_schema IN ('public', 'archive')
+        LIMIT 1;
+
+        IF current_schema = 'public' THEN
+            EXECUTE format('ALTER TABLE public.%I SET SCHEMA archive', t);
+            RAISE NOTICE 'Spostata tabella % nello schema archive', t;
+        ELSIF current_schema = 'archive' THEN
+            RAISE NOTICE 'Tabella % già nello schema archive — skip', t;
+        ELSE
+            RAISE NOTICE 'Tabella % non trovata — skip', t;
+        END IF;
+    END LOOP;
+END $$;

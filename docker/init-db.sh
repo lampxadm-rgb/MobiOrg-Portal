@@ -72,6 +72,19 @@ ALTER DEFAULT PRIVILEGES FOR ROLE postgres GRANT USAGE, SELECT ON SEQUENCES TO $
 REVOKE ALL ON SCHEMA public FROM ${DB_USER};
 GRANT USAGE ON SCHEMA public TO ${DB_USER};
 
+-- ---------------------------------------------------------------------------
+-- Schema archive: tabelle archive_* + db_backups (spostate da update_db.sql
+-- o create direttamente in archive da setup_db.sql rigenerato).
+-- L'app ha bisogno di DML (INSERT per archiviazione, SELECT per browsing)
+-- ma NON di TRUNCATE (le tabelle archive non vengono mai troncate).
+-- ---------------------------------------------------------------------------
+GRANT USAGE ON SCHEMA archive TO ${DB_USER};
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA archive TO ${DB_USER};
+
+-- Default privileges: future tabelle create da postgres nello schema archive
+ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA archive
+    GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO ${DB_USER};
+
 -- Trasferisci ownership delle sequenze delle 14 tabelle wipe all'app user
 -- (necessario per TRUNCATE ... RESTART IDENTITY). Idempotente: ALTER OWNER
 -- allo stesso owner è un no-op.
