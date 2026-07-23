@@ -18,11 +18,12 @@
 -- che le istruzioni siano idempotenti (es. ALTER TABLE ... IF EXISTS).
 -- =============================================================================
 
--- (placeholder — sostituisci con il SQL della migrazione)
+-- Star Comms net reuse: archive UID column on discord_event_squads.
+-- Allows squads to restore a previously-archived Star Comms net (preserving
+-- PTT/config) instead of creating a new one on event publish.
 ALTER TABLE discord_event_squads
-    ADD COLUMN IF NOT EXISTS starcomms_net_uid VARCHAR(64) DEFAULT NULL;
+    ADD COLUMN IF NOT EXISTS starcomms_archive_uid VARCHAR(64) DEFAULT NULL;
 
--- Index for quick lookup of squads with active Star Comms nets
-CREATE INDEX IF NOT EXISTS idx_discord_event_squads_starcomms_net_uid
-    ON discord_event_squads (starcomms_net_uid)
-    WHERE starcomms_net_uid IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_discord_event_squads_starcomms_archive_uid
+    ON discord_event_squads (starcomms_archive_uid)
+    WHERE starcomms_archive_uid IS NOT NULL;
