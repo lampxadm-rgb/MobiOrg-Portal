@@ -85,24 +85,22 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA archive TO ${DB_USE
 ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA archive
     GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO ${DB_USER};
 
--- Trasferisci ownership delle sequenze delle 14 tabelle wipe all'app user
--- (necessario per TRUNCATE ... RESTART IDENTITY). Idempotente: ALTER OWNER
--- allo stesso owner è un no-op.
+-- Trasferisci ownership delle 14 tabelle wipe all'app user.
+-- Questo trasferisce automaticamente anche la ownership delle sequenze
+-- collegate (IDENTITY/serial), necessario per TRUNCATE ... RESTART IDENTITY.
+-- ALTER SEQUENCE ... OWNER non funziona su sequenze collegate a una tabella.
 DO \$\$
 DECLARE r RECORD;
 BEGIN
   FOR r IN
-    SELECT seq.oid::regclass AS seq_name
-    FROM pg_sequences seq
-    JOIN pg_depend d ON d.objid = seq.oid AND d.deptype = 'a'
-    JOIN pg_class t ON t.oid = d.refobjid
-    WHERE t.relname IN ('bank_transactions','operations','asset_logs','user_credits',
+    SELECT tablename FROM pg_tables
+    WHERE schemaname = 'public'
+      AND tablename IN ('bank_transactions','operations','asset_logs','user_credits',
       'discord_event_assignments','discord_event_signups','discord_event_squad_members',
       'discord_event_squads','discord_events','notifications','system_logs','user_sessions',
       'login_security','assets')
-      AND t.relkind = 'r'
   LOOP
-    EXECUTE format('ALTER SEQUENCE %s OWNER TO ${DB_USER}', r.seq_name);
+    EXECUTE format('ALTER TABLE %I OWNER TO ${DB_USER}', r.tablename);
   END LOOP;
 END \$\$;
 EOF

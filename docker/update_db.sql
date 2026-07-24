@@ -74,3 +74,31 @@ BEGIN
         END IF;
     END LOOP;
 END $$;
+
+-- ---------------------------------------------------------------------------
+-- Event sharing: add columns to discord_events + create collab_relay_nets.
+-- ---------------------------------------------------------------------------
+ALTER TABLE discord_events ADD COLUMN IF NOT EXISTS collab_share_id INTEGER DEFAULT NULL;
+ALTER TABLE discord_events ADD COLUMN IF NOT EXISTS is_shared_copy SMALLINT NOT NULL DEFAULT 0;
+ALTER TABLE discord_events ADD COLUMN IF NOT EXISTS collab_last_sync TIMESTAMPTZ;
+
+COMMENT ON COLUMN discord_events.collab_share_id IS 'References portal collab_event_shares.id (app-enforced, no FK since cross-DB). NULL = not shared.';
+COMMENT ON COLUMN discord_events.is_shared_copy IS '1 = this event was created from a shared event invite. 0 = original or non-shared.';
+COMMENT ON COLUMN discord_events.collab_last_sync IS 'Last time event_data was pulled from portal (for metadata sync tracking). NULL = never synced.';
+
+CREATE TABLE IF NOT EXISTS collab_relay_nets (
+    id                      SERIAL       PRIMARY KEY,
+    event_id                INTEGER      NOT NULL,
+    partner_org_id          INTEGER      NOT NULL,
+    partner_squad_name      TEXT         NOT NULL,
+    starcomms_net_uid       VARCHAR(64),
+    created_at              TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+
+    CONSTRAINT collab_relay_nets_unique
+        UNIQUE (event_id, partner_org_id, partner_squad_name),
+    CONSTRAINT collab_relay_nets_event_fk
+        FOREIGN KEY (event_id) REFERENCES discord_events(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_collab_relay_nets_event ON collab_relay_nets (event_id);
+CREATE INDEX IF NOT EXISTS idx_collab_relay_nets_org   ON collab_relay_nets (partner_org_id);

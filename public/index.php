@@ -222,6 +222,7 @@ $routes = [
     // These share the same /api/registry/ prefix so they inherit the port guard
     // (port 82 only) and requireRegistryKey() auth.
     'POST /api/registry/collab/requests' => [\App\Controller\Api\CollabController::class, 'createRequest'],
+    'POST /api/registry/collab/events/share' => [\App\Controller\Api\CollabController::class, 'createEventShare'],
 
     // --- ORG MANAGEMENT ---
     'GET /orgs'         => [\App\Controller\OrgController::class, 'index'],
@@ -333,6 +334,72 @@ $dynamicRoutes = [
     // POST /api/registry/collab/requests/{request_id}/respond
     '#^POST /api/registry/collab/requests/(\d+)/respond$#' => [
         \App\Controller\Api\CollabController::class, 'respondToRequest',
+        fn($m) => [$m[1]],
+    ],
+    // ── Event Sharing ──
+    // POST /api/registry/collab/events/{share_id}/update-data
+    '#^POST /api/registry/collab/events/(\d+)/update-data$#' => [
+        \App\Controller\Api\CollabController::class, 'updateEventShareData',
+        fn($m) => [$m[1]],
+    ],
+    // POST /api/registry/collab/events/{share_id}/cancel
+    '#^POST /api/registry/collab/events/(\d+)/cancel$#' => [
+        \App\Controller\Api\CollabController::class, 'cancelEventShare',
+        fn($m) => [$m[1]],
+    ],
+    // GET /api/registry/collab/events/incoming/{org_id}
+    '#^GET /api/registry/collab/events/incoming/(\d+)$#' => [
+        \App\Controller\Api\CollabController::class, 'listIncomingEventShares',
+        fn($m) => [$m[1]],
+    ],
+    // GET /api/registry/collab/events/outgoing/{org_id}
+    '#^GET /api/registry/collab/events/outgoing/(\d+)$#' => [
+        \App\Controller\Api\CollabController::class, 'listOutgoingEventShares',
+        fn($m) => [$m[1]],
+    ],
+    // GET /api/registry/collab/events/count/{org_id}
+    '#^GET /api/registry/collab/events/count/(\d+)$#' => [
+        \App\Controller\Api\CollabController::class, 'countPendingEventShares',
+        fn($m) => [$m[1]],
+    ],
+    // POST /api/registry/collab/events/{share_id}/accept
+    '#^POST /api/registry/collab/events/(\d+)/accept$#' => [
+        \App\Controller\Api\CollabController::class, 'acceptEventShare',
+        fn($m) => [$m[1]],
+    ],
+    // POST /api/registry/collab/events/{share_id}/decline
+    '#^POST /api/registry/collab/events/(\d+)/decline$#' => [
+        \App\Controller\Api\CollabController::class, 'declineEventShare',
+        fn($m) => [$m[1]],
+    ],
+    // POST /api/registry/collab/events/{share_id}/withdraw
+    '#^POST /api/registry/collab/events/(\d+)/withdraw$#' => [
+        \App\Controller\Api\CollabController::class, 'withdrawEventShare',
+        fn($m) => [$m[1]],
+    ],
+    // POST /api/registry/collab/events/{share_id}/participants
+    '#^POST /api/registry/collab/events/(\d+)/participants$#' => [
+        \App\Controller\Api\CollabController::class, 'updateEventShareParticipants',
+        fn($m) => [$m[1]],
+    ],
+    // GET /api/registry/collab/events/{share_id}/participants
+    '#^GET /api/registry/collab/events/(\d+)/participants$#' => [
+        \App\Controller\Api\CollabController::class, 'getEventShareParticipants',
+        fn($m) => [$m[1]],
+    ],
+    // POST /api/registry/collab/events/{share_id}/starcomms-members
+    '#^POST /api/registry/collab/events/(\d+)/starcomms-members$#' => [
+        \App\Controller\Api\CollabController::class, 'pushStarCommsMembers',
+        fn($m) => [$m[1]],
+    ],
+    // GET /api/registry/collab/events/{share_id}/starcomms-members
+    '#^GET /api/registry/collab/events/(\d+)/starcomms-members$#' => [
+        \App\Controller\Api\CollabController::class, 'getStarCommsMembers',
+        fn($m) => [$m[1]],
+    ],
+    // POST /api/registry/collab/events/{share_id}/claim-starcomms-host
+    '#^POST /api/registry/collab/events/(\d+)/claim-starcomms-host$#' => [
+        \App\Controller\Api\CollabController::class, 'claimStarCommsHost',
         fn($m) => [$m[1]],
     ],
     // GET /org/{id} — org detail

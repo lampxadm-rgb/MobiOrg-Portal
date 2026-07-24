@@ -2,8 +2,6 @@
 docker/.env
 docker/.env.test
 
-.github/
-
 public/robots.txt
 
 vendor/

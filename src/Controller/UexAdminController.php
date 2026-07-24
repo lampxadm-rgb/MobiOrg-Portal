@@ -38,9 +38,12 @@ class UexAdminController extends Controller
         $categoriesNames = $this->uexService->getCategoriesNames();
         $orgs = $this->orgService->getAllOrgs();
 
-        // Filter to active + provisioned orgs for propagation display
+        // Filter to active + provisioned orgs for propagation display.
+        // Also skip static orgs (dev) — they have no container to propagate to.
         $activeOrgs = array_filter($orgs, fn($o) =>
-            ($o['status'] ?? '') === 'active' && ($o['provisioning_state'] ?? '') === 'active'
+            ($o['status'] ?? '') === 'active'
+            && ($o['provisioning_state'] ?? '') === 'active'
+            && empty(json_decode($o['config'] ?? '{}', true)['is_static'] ?? false)
         );
 
         $this->render('admin/uex_config', [

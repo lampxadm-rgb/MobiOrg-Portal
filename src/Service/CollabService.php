@@ -815,4 +815,666 @@ class CollabService
     {
         return array_map([$this, 'formatRequest'], $rows);
     }
+
+    // -------------------------------------------------------------------------
+    // Event Sharing
+    // -------------------------------------------------------------------------
+
+    /**
+     * Create an event share (targeted or broadcast).
+     *
+     * For targeted: one row per target org (to_org_ids non-empty).
+     * For broadcast: one row with to_org_id=NULL.
+     *
+     * @param array $data from_org_id, to_org_ids (array, empty=broadcast),
+     *                    event_data (JSONB snapshot), message,
+     *                    starcomms_available (bool), starcomms_host_org_id (int|null),
+     *                    starcomms_host_org_name (string|null)
+     * @return array{shares: array} Created share records
+     */
+    public function createEventShare(array $data): array
+    {
+        $fromOrgId = (int)($data['from_org_id'] ?? 0);
+        if (!$this->orgIsActive($fromOrgId)) {
+            throw new \InvalidArgumentException('collab.errors.org_not_active');
+        }
+
+        $toOrgIds = $data['to_org_ids'] ?? [];
+        if (!is_array($toOrgIds)) {
+            $toOrgIds = [];
+        }
+        $toOrgIds = array_values(array_unique(array_filter(array_map('intval', $toOrgIds), fn($v) => $v > 0)));
+
+        // Validate each target org is in sender's discovery (open or friends_only+friend)
+        $discoveryOrgs = $this->discovery($fromOrgId);
+        $discoverableIds = array_map(fn($entry) => $entry['org']['id'], $discoveryOrgs);
+
+        foreach ($toOrgIds as $targetId) {
+            if ($targetId === $fromOrgId) {
+                throw new \InvalidArgumentException('collab.errors.cannot_request_self');
+            }
+            if (!$this->orgIsActive($targetId)) {
+                throw new \InvalidArgumentException('collab.errors.target_not_active');
+            }
+            if (!in_array($targetId, $discoverableIds, true)) {
+                throw new \InvalidArgumentException('collab.errors.target_closed');
+            }
+        }
+
+        $message = trim((string)($data['message'] ?? ''));
+        if (mb_strlen($message) > 2000) {
+            $message = mb_substr($message, 0, 2000);
+        }
+
+        $eventData = $data['event_data'] ?? [];
+        if (!is_array($eventData)) {
+            $eventData = [];
+        }
+        // Ensure starcomms fields are present
+        $eventData['starcomms_available'] = (bool)($data['starcomms_available'] ?? false);
+        $eventData['starcomms_host_org_id'] = $data['starcomms_host_org_id'] ?? null;
+        $eventData['starcomms_host_org_name'] = $data['starcomms_host_org_name'] ?? null;
+
+        $originalEventRef = (string)($data['original_event_ref'] ?? '');
+
+        $pdo = $this->collabDb()->getConnection();
+        $shares = [];
+
+        if (empty($toOrgIds)) {
+            // Broadcast: single row with to_org_id = NULL
+            $stmt = $pdo->prepare(
+                'INSERT INTO collab_event_shares
+                    (from_org_id, to_org_id, original_event_ref, status, message,
+                     event_data, event_data_updated_at, created_at)
+                 VALUES (:from, NULL, :ref, :pending, :msg, :data, NOW(), NOW())
+                 RETURNING id, from_org_id, to_org_id, original_event_ref, status,
+                           message, event_data, event_data_updated_at, notified_at,
+                           expires_at, created_at'
+            );
+            $stmt->execute([
+                ':from'   => $fromOrgId,
+                ':ref'    => $originalEventRef,
+                ':pending'=> 'pending',
+                ':msg'    => $message,
+                ':data'   => json_encode($eventData),
+            ]);
+            $shares[] = $this->formatEventShare($stmt->fetch());
+        } else {
+            // Targeted: one row per target
+            foreach ($toOrgIds as $targetId) {
+                $stmt = $pdo->prepare(
+                    'INSERT INTO collab_event_shares
+                        (from_org_id, to_org_id, original_event_ref, status, message,
+                         event_data, event_data_updated_at, created_at)
+                     VALUES (:from, :to, :ref, :pending, :msg, :data, NOW(), NOW())
+                     RETURNING id, from_org_id, to_org_id, original_event_ref, status,
+                               message, event_data, event_data_updated_at, notified_at,
+                               expires_at, created_at'
+                );
+                $stmt->execute([
+                    ':from'   => $fromOrgId,
+                    ':to'     => $targetId,
+                    ':ref'    => $originalEventRef,
+                    ':pending'=> 'pending',
+                    ':msg'    => $message,
+                    ':data'   => json_encode($eventData),
+                ]);
+                $shares[] = $this->formatEventShare($stmt->fetch());
+            }
+        }
+
+        return ['shares' => $shares];
+    }
+
+    /**
+     * Update the event_data snapshot for a share (sender pushes metadata update).
+     */
+    public function updateEventShareData(int $shareId, int $orgId, array $eventData): array
+    {
+        $pdo = $this->collabDb()->getConnection();
+
+        // Validate caller is the sender
+        $share = $this->getRawEventShare($shareId);
+        if ($share === null) {
+            throw new \InvalidArgumentException('collab.errors.event_share_not_found');
+        }
+        if ((int)$share['from_org_id'] !== $orgId) {
+            throw new \InvalidArgumentException('collab.errors.not_event_share_recipient');
+        }
+
+        // Preserve starcomms fields from existing data if not provided
+        $existingData = json_decode($share['event_data'] ?? '{}', true) ?: [];
+        $eventData['starcomms_available'] = $eventData['starcomms_available'] ?? ($existingData['starcomms_available'] ?? false);
+        $eventData['starcomms_host_org_id'] = $eventData['starcomms_host_org_id'] ?? ($existingData['starcomms_host_org_id'] ?? null);
+        $eventData['starcomms_host_org_name'] = $eventData['starcomms_host_org_name'] ?? ($existingData['starcomms_host_org_name'] ?? null);
+
+        $stmt = $pdo->prepare(
+            'UPDATE collab_event_shares
+             SET event_data = :data, event_data_updated_at = NOW()
+             WHERE id = :id'
+        );
+        $stmt->execute([
+            ':data' => json_encode($eventData),
+            ':id'   => $shareId,
+        ]);
+
+        return ['success' => true];
+    }
+
+    /**
+     * Cancel an outgoing event share (sender cancels).
+     */
+    public function cancelEventShare(int $shareId, int $orgId): array
+    {
+        $pdo = $this->collabDb()->getConnection();
+
+        $share = $this->getRawEventShare($shareId);
+        if ($share === null) {
+            throw new \InvalidArgumentException('collab.errors.event_share_not_found');
+        }
+        if ((int)$share['from_org_id'] !== $orgId) {
+            throw new \InvalidArgumentException('collab.errors.not_event_share_recipient');
+        }
+
+        $stmt = $pdo->prepare(
+            "UPDATE collab_event_shares SET status = 'cancelled' WHERE id = :id"
+        );
+        $stmt->execute([':id' => $shareId]);
+
+        return ['success' => true];
+    }
+
+    /**
+     * List incoming event shares for an org.
+     *
+     * @param bool $markNotified If true, atomically mark as notified and return only new.
+     */
+    public function listIncomingEventShares(int $orgId, bool $markNotified = false): array
+    {
+        $pdo = $this->collabDb()->getConnection();
+
+        if ($markNotified) {
+            $stmt = $pdo->prepare(
+                "UPDATE collab_event_shares
+                 SET notified_at = NOW()
+                 WHERE status = 'pending'
+                   AND notified_at IS NULL
+                   AND (to_org_id = :org_id OR to_org_id IS NULL)
+                   AND from_org_id <> :org_id2
+                 RETURNING id, from_org_id, to_org_id, original_event_ref, status,
+                           message, event_data, event_data_updated_at, notified_at,
+                           expires_at, created_at"
+            );
+            $stmt->execute([':org_id' => $orgId, ':org_id2' => $orgId]);
+            $rows = $stmt->fetchAll();
+        } else {
+            $stmt = $pdo->prepare(
+                "SELECT id, from_org_id, to_org_id, original_event_ref, status,
+                        message, event_data, event_data_updated_at, notified_at,
+                        expires_at, created_at
+                 FROM collab_event_shares
+                 WHERE status = 'pending'
+                   AND (to_org_id = :org_id OR to_org_id IS NULL)
+                   AND from_org_id <> :org_id2
+                 ORDER BY created_at DESC"
+            );
+            $stmt->execute([':org_id' => $orgId, ':org_id2' => $orgId]);
+            $rows = $stmt->fetchAll();
+        }
+
+        return array_map([$this, 'formatEventShare'], $rows);
+    }
+
+    /**
+     * List outgoing event shares for an org (with responses).
+     */
+    public function listOutgoingEventShares(int $orgId): array
+    {
+        $pdo = $this->collabDb()->getConnection();
+
+        $stmt = $pdo->prepare(
+            'SELECT id, from_org_id, to_org_id, original_event_ref, status,
+                    message, event_data, event_data_updated_at, notified_at,
+                    expires_at, created_at
+             FROM collab_event_shares
+             WHERE from_org_id = :org_id
+             ORDER BY created_at DESC'
+        );
+        $stmt->execute([':org_id' => $orgId]);
+        $shares = [];
+        foreach ($stmt->fetchAll() as $row) {
+            $share = $this->formatEventShare($row);
+            // Attach responses + participant counts
+            $share['responses'] = $this->getEventShareResponses($share['id']);
+            $share['participants'] = $this->getEventShareParticipants($share['id']);
+            $shares[] = $share;
+        }
+        return $shares;
+    }
+
+    /**
+     * Count pending (unnotified) incoming event shares for an org.
+     */
+    public function countPendingEventShares(int $orgId): int
+    {
+        $pdo = $this->collabDb()->getConnection();
+        $stmt = $pdo->prepare(
+            "SELECT COUNT(*) FROM collab_event_shares
+             WHERE status = 'pending'
+               AND notified_at IS NULL
+               AND (to_org_id = :org_id OR to_org_id IS NULL)
+               AND from_org_id <> :org_id2"
+        );
+        $stmt->execute([':org_id' => $orgId, ':org_id2' => $orgId]);
+        return (int)$stmt->fetchColumn();
+    }
+
+    /**
+     * Accept an event share. Records the response and returns event_data.
+     */
+    public function acceptEventShare(int $shareId, int $orgId, string $categoryName, string $localEventRef): array
+    {
+        if (!$this->orgIsActive($orgId)) {
+            throw new \InvalidArgumentException('collab.errors.org_not_active');
+        }
+
+        $pdo = $this->collabDb()->getConnection();
+
+        $share = $this->getRawEventShare($shareId);
+        if ($share === null) {
+            throw new \InvalidArgumentException('collab.errors.event_share_not_found');
+        }
+        if ($share['status'] !== 'pending') {
+            throw new \InvalidArgumentException('collab.errors.event_share_already_responded');
+        }
+
+        // Verify org is a legitimate recipient
+        $isTargeted = $share['to_org_id'] !== null;
+        if ($isTargeted && (int)$share['to_org_id'] !== $orgId) {
+            throw new \InvalidArgumentException('collab.errors.not_event_share_recipient');
+        }
+        if ((int)$share['from_org_id'] === $orgId) {
+            throw new \InvalidArgumentException('collab.errors.cannot_respond_own_event_share');
+        }
+
+        // Check not already responded
+        $existing = $this->getEventShareResponse($shareId, $orgId);
+        if ($existing !== null && $existing['response'] === 'accepted') {
+            throw new \InvalidArgumentException('collab.errors.event_share_already_responded');
+        }
+
+        // Record the acceptance
+        $stmt = $pdo->prepare(
+            "INSERT INTO collab_event_responses
+                (event_share_id, org_id, response, local_event_ref, category_name, responded_at)
+             VALUES (:share_id, :org_id, 'accepted', :ref, :cat, NOW())
+             ON CONFLICT (event_share_id, org_id) DO UPDATE SET
+                response = 'accepted', local_event_ref = EXCLUDED.local_event_ref,
+                category_name = EXCLUDED.category_name, updated_at = NOW()"
+        );
+        $stmt->execute([
+            ':share_id' => $shareId,
+            ':org_id'   => $orgId,
+            ':ref'      => $localEventRef,
+            ':cat'      => $categoryName,
+        ]);
+
+        // For targeted shares, update the share status
+        if ($isTargeted) {
+            $stmt = $pdo->prepare(
+                "UPDATE collab_event_shares SET status = 'accepted' WHERE id = :id"
+            );
+            $stmt->execute([':id' => $shareId]);
+        }
+
+        // Return the event_data for local event creation
+        return [
+            'success'     => true,
+            'event_data'  => json_decode($share['event_data'] ?? '{}', true) ?: [],
+            'from_org'    => $this->resolveOrg((int)$share['from_org_id']),
+        ];
+    }
+
+    /**
+     * Decline an event share.
+     */
+    public function declineEventShare(int $shareId, int $orgId, string $message = ''): array
+    {
+        $pdo = $this->collabDb()->getConnection();
+
+        $share = $this->getRawEventShare($shareId);
+        if ($share === null) {
+            throw new \InvalidArgumentException('collab.errors.event_share_not_found');
+        }
+        if ($share['status'] !== 'pending') {
+            throw new \InvalidArgumentException('collab.errors.event_share_already_responded');
+        }
+
+        $isTargeted = $share['to_org_id'] !== null;
+        if ($isTargeted && (int)$share['to_org_id'] !== $orgId) {
+            throw new \InvalidArgumentException('collab.errors.not_event_share_recipient');
+        }
+        if ((int)$share['from_org_id'] === $orgId) {
+            throw new \InvalidArgumentException('collab.errors.cannot_respond_own_event_share');
+        }
+
+        // Record the decline
+        $stmt = $pdo->prepare(
+            "INSERT INTO collab_event_responses
+                (event_share_id, org_id, response, message, responded_at)
+             VALUES (:share_id, :org_id, 'declined', :msg, NOW())
+             ON CONFLICT (event_share_id, org_id) DO UPDATE SET
+                response = 'declined', message = EXCLUDED.message, updated_at = NOW()"
+        );
+        $stmt->execute([
+            ':share_id' => $shareId,
+            ':org_id'   => $orgId,
+            ':msg'      => $message,
+        ]);
+
+        // For targeted shares, update the share status
+        if ($isTargeted) {
+            $stmt = $pdo->prepare(
+                "UPDATE collab_event_shares SET status = 'declined' WHERE id = :id"
+            );
+            $stmt->execute([':id' => $shareId]);
+        }
+
+        return ['success' => true];
+    }
+
+    /**
+     * Withdraw from an accepted event share.
+     *
+     * Sets response='withdrawn', deletes participant count + starcomms members.
+     * Other orgs see the withdrawal on next poll.
+     */
+    public function withdrawEventShare(int $shareId, int $orgId): array
+    {
+        $pdo = $this->collabDb()->getConnection();
+
+        // Check that this org previously accepted
+        $response = $this->getEventShareResponse($shareId, $orgId);
+        if ($response === null || $response['response'] !== 'accepted') {
+            throw new \InvalidArgumentException('collab.errors.event_share_not_accepted');
+        }
+
+        // Update response to withdrawn
+        $stmt = $pdo->prepare(
+            "UPDATE collab_event_responses
+             SET response = 'withdrawn', updated_at = NOW()
+             WHERE event_share_id = :share_id AND org_id = :org_id"
+        );
+        $stmt->execute([':share_id' => $shareId, ':org_id' => $orgId]);
+
+        // Delete participant count
+        $stmt = $pdo->prepare(
+            'DELETE FROM collab_event_participants
+             WHERE event_share_id = :share_id AND org_id = :org_id'
+        );
+        $stmt->execute([':share_id' => $shareId, ':org_id' => $orgId]);
+
+        // Delete starcomms members
+        $stmt = $pdo->prepare(
+            'DELETE FROM collab_event_starcomms_members
+             WHERE event_share_id = :share_id AND org_id = :org_id'
+        );
+        $stmt->execute([':share_id' => $shareId, ':org_id' => $orgId]);
+
+        return ['success' => true];
+    }
+
+    /**
+     * Update (upsert) the participant count for an org in a share.
+     */
+    public function updateEventShareParticipants(int $shareId, int $orgId, int $count): array
+    {
+        $pdo = $this->collabDb()->getConnection();
+        $stmt = $pdo->prepare(
+            'INSERT INTO collab_event_participants
+                (event_share_id, org_id, participant_count, updated_at)
+             VALUES (:share_id, :org_id, :count, NOW())
+             ON CONFLICT (event_share_id, org_id) DO UPDATE SET
+                participant_count = EXCLUDED.participant_count,
+                updated_at = NOW()'
+        );
+        $stmt->execute([
+            ':share_id' => $shareId,
+            ':org_id'   => $orgId,
+            ':count'    => max(0, $count),
+        ]);
+
+        return ['success' => true];
+    }
+
+    /**
+     * Get participant counts for all accepted orgs in a share.
+     */
+    public function getEventShareParticipants(int $shareId): array
+    {
+        $pdo = $this->collabDb()->getConnection();
+        $stmt = $pdo->prepare(
+            'SELECT p.org_id, p.participant_count, p.updated_at
+             FROM collab_event_participants p
+             JOIN collab_event_responses r
+               ON r.event_share_id = p.event_share_id AND r.org_id = p.org_id
+             WHERE p.event_share_id = :share_id AND r.response = :accepted
+             ORDER BY p.org_id'
+        );
+        $stmt->execute([':share_id' => $shareId, ':accepted' => 'accepted']);
+        $out = [];
+        foreach ($stmt->fetchAll() as $row) {
+            $resolved = $this->resolveOrg((int)$row['org_id']);
+            if ($resolved === null) {
+                continue;
+            }
+            $out[] = [
+                'org'               => $resolved,
+                'participant_count' => (int)$row['participant_count'],
+                'updated_at'        => $row['updated_at'],
+            ];
+        }
+        return $out;
+    }
+
+    /**
+     * Push per-squad Star Comms member structure for an org.
+     *
+     * @param array $squads [{squad_name, members: [discord_ids], leader_discord_id}]
+     */
+    public function pushStarCommsMembers(int $shareId, int $orgId, array $squads): array
+    {
+        $pdo = $this->collabDb()->getConnection();
+        $stmt = $pdo->prepare(
+            'INSERT INTO collab_event_starcomms_members
+                (event_share_id, org_id, squads, updated_at)
+             VALUES (:share_id, :org_id, :squads, NOW())
+             ON CONFLICT (event_share_id, org_id) DO UPDATE SET
+                squads = EXCLUDED.squads, updated_at = NOW()'
+        );
+        $stmt->execute([
+            ':share_id' => $shareId,
+            ':org_id'   => $orgId,
+            ':squads'   => json_encode($squads),
+        ]);
+
+        return ['success' => true];
+    }
+
+    /**
+     * Get Star Comms member structures for all accepted orgs (excluding one).
+     *
+     * @param int $excludeOrgId The calling org's id (host excludes itself)
+     * @return array [{org: {id,slug,name}, squads: [{squad_name, members, leader_discord_id}]}]
+     */
+    public function getStarCommsMembers(int $shareId, ?int $excludeOrgId = null): array
+    {
+        $pdo = $this->collabDb()->getConnection();
+
+        // Only return data for orgs that have accepted the share
+        $sql = 'SELECT s.org_id, s.squads, s.updated_at
+                FROM collab_event_starcomms_members s
+                JOIN collab_event_responses r
+                  ON r.event_share_id = s.event_share_id AND r.org_id = s.org_id
+                WHERE s.event_share_id = :share_id
+                  AND r.response = :accepted';
+        $params = [':share_id' => $shareId, ':accepted' => 'accepted'];
+        if ($excludeOrgId !== null) {
+            $sql .= ' AND s.org_id <> :exclude';
+            $params[':exclude'] = $excludeOrgId;
+        }
+        $sql .= ' ORDER BY s.org_id';
+
+        $stmt = $pdo->prepare($sql);
+        $stmt->execute($params);
+        $out = [];
+        foreach ($stmt->fetchAll() as $row) {
+            $resolved = $this->resolveOrg((int)$row['org_id']);
+            if ($resolved === null) {
+                continue;
+            }
+            $out[] = [
+                'org'    => $resolved,
+                'squads' => json_decode($row['squads'] ?? '[]', true) ?: [],
+            ];
+        }
+        return $out;
+    }
+
+    /**
+     * Claim Star Comms hosting for an event share.
+     * First-come-first-served: only succeeds if no host is already set.
+     */
+    public function claimStarCommsHost(int $shareId, int $orgId): array
+    {
+        $pdo = $this->collabDb()->getConnection();
+
+        $share = $this->getRawEventShare($shareId);
+        if ($share === null) {
+            throw new \InvalidArgumentException('collab.errors.event_share_not_found');
+        }
+
+        $eventData = json_decode($share['event_data'] ?? '{}', true) ?: [];
+        $currentHost = $eventData['starcomms_host_org_id'] ?? null;
+
+        if ($currentHost !== null && (int)$currentHost !== $orgId) {
+            throw new \InvalidArgumentException('collab.errors.starcomms_host_already_claimed');
+        }
+
+        // Set this org as host
+        $resolved = $this->resolveOrg($orgId);
+        $eventData['starcomms_host_org_id'] = $orgId;
+        $eventData['starcomms_host_org_name'] = $resolved['name'] ?? '';
+        $eventData['starcomms_available'] = true;
+
+        $stmt = $pdo->prepare(
+            'UPDATE collab_event_shares
+             SET event_data = :data, event_data_updated_at = NOW()
+             WHERE id = :id'
+        );
+        $stmt->execute([
+            ':data' => json_encode($eventData),
+            ':id'   => $shareId,
+        ]);
+
+        return ['success' => true];
+    }
+
+    // -------------------------------------------------------------------------
+    // Event Share helpers
+    // -------------------------------------------------------------------------
+
+    /**
+     * Get a raw event share row by id.
+     */
+    private function getRawEventShare(int $shareId): ?array
+    {
+        $pdo = $this->collabDb()->getConnection();
+        $stmt = $pdo->prepare(
+            'SELECT id, from_org_id, to_org_id, original_event_ref, status,
+                    message, event_data, event_data_updated_at, notified_at,
+                    expires_at, created_at
+             FROM collab_event_shares WHERE id = :id'
+        );
+        $stmt->execute([':id' => $shareId]);
+        $row = $stmt->fetch();
+        return $row !== false ? $row : null;
+    }
+
+    /**
+     * Get a single event share response row.
+     */
+    private function getEventShareResponse(int $shareId, int $orgId): ?array
+    {
+        $pdo = $this->collabDb()->getConnection();
+        $stmt = $pdo->prepare(
+            'SELECT id, event_share_id, org_id, response, local_event_ref,
+                    category_name, message, responded_at, updated_at
+             FROM collab_event_responses
+             WHERE event_share_id = :share_id AND org_id = :org_id'
+        );
+        $stmt->execute([':share_id' => $shareId, ':org_id' => $orgId]);
+        $row = $stmt->fetch();
+        return $row !== false ? $row : null;
+    }
+
+    /**
+     * Get all responses for a share.
+     */
+    private function getEventShareResponses(int $shareId): array
+    {
+        $pdo = $this->collabDb()->getConnection();
+        $stmt = $pdo->prepare(
+            'SELECT org_id, response, local_event_ref, category_name, message,
+                    responded_at, updated_at
+             FROM collab_event_responses
+             WHERE event_share_id = :share_id
+             ORDER BY responded_at DESC'
+        );
+        $stmt->execute([':share_id' => $shareId]);
+        $out = [];
+        foreach ($stmt->fetchAll() as $row) {
+            $resolved = $this->resolveOrg((int)$row['org_id']);
+            if ($resolved === null) {
+                continue;
+            }
+            $out[] = [
+                'org'           => $resolved,
+                'response'      => $row['response'],
+                'category_name' => $row['category_name'],
+                'message'       => $row['message'],
+                'responded_at'  => $row['responded_at'],
+                'updated_at'    => $row['updated_at'],
+            ];
+        }
+        return $out;
+    }
+
+    /**
+     * Format a raw event share row, resolving org names (never IPs).
+     */
+    private function formatEventShare(array $row): array
+    {
+        $fromOrg = $this->resolveOrg((int)$row['from_org_id']);
+        $toOrg   = $row['to_org_id'] !== null
+            ? $this->resolveOrg((int)$row['to_org_id'])
+            : null;
+
+        $eventData = json_decode($row['event_data'] ?? '{}', true) ?: [];
+
+        return [
+            'id'                    => (int)$row['id'],
+            'from_org'              => $fromOrg,
+            'to_org'                => $toOrg,
+            'is_broadcast'          => $row['to_org_id'] === null,
+            'original_event_ref'    => $row['original_event_ref'],
+            'status'                => $row['status'],
+            'message'               => $row['message'],
+            'event_data'            => $eventData,
+            'event_data_updated_at' => $row['event_data_updated_at'],
+            'notified_at'           => $row['notified_at'],
+            'expires_at'            => $row['expires_at'],
+            'created_at'            => $row['created_at'],
+        ];
+    }
 }

@@ -37,31 +37,95 @@ class UexService
      * Mirrors the table in `html/src/Service/UserVehicleService::correctLoaners()`.
      */
     private const LOANER_CORRECTIONS = [
-        167 => null,
-        242 => null,
-        267 => null,
+        8 => null,
+        9 => '60',
+        10 => '60',
+        11 => null,
+        13 => '12',
+        15 => null,
+        16 => null,
+        19 => '20,122',
+        41 => null,
+        42 => null,
+        43 => null,
+        44 => '128',
+        50 => null,
+        59 => null,
+        60 => '128',
+        61 => '128',
+        62 => '128',
+        63 => '128',
+        64 => '128',
+        65 => '128',
+        67 => '128',
+        68 => null,
+        84 => '116',
+        85 => '116',
+        86 => '116',
+        103 => null,
+        104 => null,
+        105 => '35,104',
+        106 => '35,104',
         107 => null,
-        174 => null,
-        175 => null,
-        191 => null,
-        151 => '73',
-        15  => null,
-        16  => null,
-        152 => '35,188',
-        243 => null,
-        256 => null,
-        168 => null,
-        169 => null,
-        241 => null,
-        236 => null,
-        205 => null,
-        207 => null,
-        249 => null,
+        108 => '75,126',
+        109 => '75,126',
+        112 => '34,147,231',
+        113 => '34,147,230',
+        115 => '75,131',
+        116 => '128',
+        119 => '239',
+        122 => null,
+        123 => null,
+        124 => null,
+        127 => '128',
+        //135 => null, // Nautilus Solstice Edition
+        136 => null,
+        137 => '128',
+        138 => '128',
+        139 => '128',
+        141 => '122',
         142 => null,
         145 => null,
-        59  => null,
-        136 => null,
-        103 => null,
+        147 => null,
+        151 => null,
+        152 => null,
+        161 => null,
+        166 => null,
+        167 => null,
+        168 => null,
+        169 => null,
+        174 => null,
+        175 => null,
+        181 => '128',
+        184 => '128',
+        186 => '128',
+        187 => '128',
+        191 => null,
+        194 => null,
+        195 => null,
+        201 => null,
+        202 => '128',
+        203 => '128',
+        204 => '128',
+        205 => null,
+        207 => null,
+        225 => '128',
+        226 => '128',
+        227 => '128',
+        230 => null,
+        231 => null,
+        236 => null,
+        240 => '128',
+        241 => null,
+        242 => null,
+        243 => null,
+        244 => null,
+        248 => null,
+        249 => null,
+        249 => null,
+        256 => '128', //controllare MTC
+        267 => null,
+        282 => '128',
     ];
 
     private PDO $uexDb;
@@ -430,6 +494,18 @@ class UexService
                 continue;
             }
 
+            // Skip static orgs (dev) — they have no container, no instance .env,
+            // and db_name = NULL, so propagation would fail with "No DB name found".
+            $orgConfig = json_decode($org['config'] ?? '{}', true) ?? [];
+            if (!empty($orgConfig['is_static'])) {
+                $results[$slug] = [
+                    'success' => false,
+                    'message' => trans('admin_uex.propagate_skipped'),
+                    'tables' => 0,
+                ];
+                continue;
+            }
+
             $results[$slug] = $this->propagateToContainer($slug);
         }
 
@@ -659,16 +735,15 @@ class UexService
      * Lookup table: {@see LOANER_CORRECTIONS}. When the vehicle id is listed:
      *  - value is null  → return '' (clear loaners)
      *  - value is a CSV → return that string (replace loaners)
-     * Otherwise return the original value unchanged (or null when the input is null).
+     * The correction wins regardless of the input value (null or non-null) —
+     * this matches the documented behavior that corrections apply to "any" input.
+     * If the vehicle is not in the corrections table, the original value is
+     * preserved unchanged (null stays null, non-null stays as-is).
      *
      * Idempotent and side-effect-free — pure lookup + string handling.
      */
     private function correctLoaners(int $vehicleId, ?string $loanersStr): ?string
     {
-        if ($loanersStr === null) {
-            return null;
-        }
-
         if (array_key_exists($vehicleId, self::LOANER_CORRECTIONS)) {
             $val = self::LOANER_CORRECTIONS[$vehicleId];
             return $val === null ? '' : $val;

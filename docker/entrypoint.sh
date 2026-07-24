@@ -218,9 +218,11 @@ PGCONF
     su -s /bin/bash postgres -c "/usr/lib/postgresql/17/bin/pg_ctl -D /var/lib/postgresql/17/main -l /tmp/pg-init.log -o '-c config_file=/etc/postgresql/17/main/postgresql.conf' start" 2>&1 || true
     sleep 5
 
-    # Crea utente se non esiste
+    # Crea utente se non esiste, e comunque sincronizza la password
+    # (la password potrebbe essere cambiata nel docker-compose/.env)
     su -s /bin/bash postgres -c "psql -tAc \"SELECT 1 FROM pg_roles WHERE rolname='${DB_USER}'\"" | grep -q 1 || \
         su -s /bin/bash postgres -c "psql -c \"CREATE USER ${DB_USER} WITH PASSWORD '${DB_PASSWORD}';\""
+    su -s /bin/bash postgres -c "psql -c \"ALTER USER ${DB_USER} WITH PASSWORD '${DB_PASSWORD}';\""
 
     # Crea DB se non esiste
     su -s /bin/bash postgres -c "psql -tAc \"SELECT 1 FROM pg_database WHERE datname='${DB_NAME}'\"" | grep -q 1 || \
@@ -294,22 +296,22 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA archive TO ${DB_USE
 ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA archive
     GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO ${DB_USER};
 
--- Trasferisci ownership sequenze delle 14 tabelle wipe (per RESTART IDENTITY)
+-- Trasferisci ownership delle 14 tabelle wipe all'app user.
+-- Questo trasferisce automaticamente anche la ownership delle sequenze
+-- collegate (IDENTITY/serial), necessario per TRUNCATE ... RESTART IDENTITY.
+-- ALTER SEQUENCE ... OWNER non funziona su sequenze collegate a una tabella.
 DO \$\$
 DECLARE r RECORD;
 BEGIN
   FOR r IN
-    SELECT seq.oid::regclass AS seq_name
-    FROM pg_sequences seq
-    JOIN pg_depend d ON d.objid = seq.oid AND d.deptype = 'a'
-    JOIN pg_class t ON t.oid = d.refobjid
-    WHERE t.relname IN ('bank_transactions','operations','asset_logs','user_credits',
+    SELECT tablename FROM pg_tables
+    WHERE schemaname = 'public'
+      AND tablename IN ('bank_transactions','operations','asset_logs','user_credits',
       'discord_event_assignments','discord_event_signups','discord_event_squad_members',
       'discord_event_squads','discord_events','notifications','system_logs','user_sessions',
       'login_security','assets')
-      AND t.relkind = 'r'
   LOOP
-    EXECUTE format('ALTER SEQUENCE %s OWNER TO ${DB_USER}', r.seq_name);
+    EXECUTE format('ALTER TABLE %I OWNER TO ${DB_USER}', r.tablename);
   END LOOP;
 END \$\$;
 EOF

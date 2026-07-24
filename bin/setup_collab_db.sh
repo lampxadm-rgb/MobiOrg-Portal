@@ -37,6 +37,15 @@ fi
 echo "Applying schema from $SCHEMA_FILE..."
 sudo -u postgres psql -d "$DB_NAME" -v ON_ERROR_STOP=1 -f "$SCHEMA_FILE"
 
+# Apply event sharing schema (extension to the base collab schema)
+EVENT_SHARES_FILE="$(dirname "$0")/../migration/collab_event_shares.sql"
+if [ -f "$EVENT_SHARES_FILE" ]; then
+    echo "Applying event shares schema from $EVENT_SHARES_FILE..."
+    sudo -u postgres psql -d "$DB_NAME" -v ON_ERROR_STOP=1 -f "$EVENT_SHARES_FILE"
+else
+    echo "WARNING: Event shares schema not found: $EVENT_SHARES_FILE (skipping)"
+fi
+
 echo ""
 echo "Done. collab_db is ready."
 echo "Ensure portal/.env has COLLAB_DB_NAME=collab_db (falls back to DB_* for host/user/password)."

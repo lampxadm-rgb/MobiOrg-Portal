@@ -282,6 +282,261 @@ class CollabController extends Controller
     }
 
     // -------------------------------------------------------------------------
+    // Event Sharing
+    // -------------------------------------------------------------------------
+
+    /**
+     * POST /api/registry/collab/events/share
+     *
+     * Body (JSON): { from_org_id, to_org_ids?, event_data, message?,
+     *                starcomms_available, starcomms_host_org_id?,
+     *                starcomms_host_org_name?, original_event_ref? }
+     * to_org_ids omitted/empty = broadcast.
+     */
+    public function createEventShare(): void
+    {
+        $body = $this->readJsonBody();
+
+        try {
+            $result = $this->collabService->createEventShare($body);
+            $this->jsonResponse($result, 201);
+        } catch (\InvalidArgumentException $e) {
+            $this->jsonResponse(['error' => trans($e->getMessage())], 400);
+        }
+    }
+
+    /**
+     * POST /api/registry/collab/events/{share_id}/update-data
+     *
+     * Body (JSON): { org_id, event_data }
+     */
+    public function updateEventShareData(string $shareId): void
+    {
+        $sid = $this->parseShareId($shareId);
+        $body = $this->readJsonBody();
+        $orgId = (int)($body['org_id'] ?? 0);
+        if ($orgId <= 0) {
+            $this->jsonResponse(['error' => trans('collab.errors.invalid_org_id')], 400);
+        }
+        $eventData = $body['event_data'] ?? [];
+
+        try {
+            $result = $this->collabService->updateEventShareData($sid, $orgId, $eventData);
+            $this->jsonResponse($result);
+        } catch (\InvalidArgumentException $e) {
+            $this->jsonResponse(['error' => trans($e->getMessage())], 400);
+        }
+    }
+
+    /**
+     * POST /api/registry/collab/events/{share_id}/cancel
+     *
+     * Body (JSON): { org_id }
+     */
+    public function cancelEventShare(string $shareId): void
+    {
+        $sid = $this->parseShareId($shareId);
+        $body = $this->readJsonBody();
+        $orgId = (int)($body['org_id'] ?? 0);
+        if ($orgId <= 0) {
+            $this->jsonResponse(['error' => trans('collab.errors.invalid_org_id')], 400);
+        }
+
+        try {
+            $result = $this->collabService->cancelEventShare($sid, $orgId);
+            $this->jsonResponse($result);
+        } catch (\InvalidArgumentException $e) {
+            $this->jsonResponse(['error' => trans($e->getMessage())], 400);
+        }
+    }
+
+    /**
+     * GET /api/registry/collab/events/incoming/{org_id}?mark_notified=1
+     */
+    public function listIncomingEventShares(string $orgId): void
+    {
+        $id = $this->parseOrgId($orgId);
+        $markNotified = ($_GET['mark_notified'] ?? '0') === '1';
+        $shares = $this->collabService->listIncomingEventShares($id, $markNotified);
+        $this->jsonResponse(['shares' => $shares]);
+    }
+
+    /**
+     * GET /api/registry/collab/events/outgoing/{org_id}
+     */
+    public function listOutgoingEventShares(string $orgId): void
+    {
+        $id = $this->parseOrgId($orgId);
+        $shares = $this->collabService->listOutgoingEventShares($id);
+        $this->jsonResponse(['shares' => $shares]);
+    }
+
+    /**
+     * GET /api/registry/collab/events/count/{org_id}
+     */
+    public function countPendingEventShares(string $orgId): void
+    {
+        $id = $this->parseOrgId($orgId);
+        $this->jsonResponse(['count' => $this->collabService->countPendingEventShares($id)]);
+    }
+
+    /**
+     * POST /api/registry/collab/events/{share_id}/accept
+     *
+     * Body (JSON): { org_id, category_name, local_event_ref }
+     */
+    public function acceptEventShare(string $shareId): void
+    {
+        $sid = $this->parseShareId($shareId);
+        $body = $this->readJsonBody();
+        $orgId = (int)($body['org_id'] ?? 0);
+        if ($orgId <= 0) {
+            $this->jsonResponse(['error' => trans('collab.errors.invalid_org_id')], 400);
+        }
+        $categoryName = (string)($body['category_name'] ?? '');
+        $localEventRef = (string)($body['local_event_ref'] ?? '');
+
+        try {
+            $result = $this->collabService->acceptEventShare($sid, $orgId, $categoryName, $localEventRef);
+            $this->jsonResponse($result);
+        } catch (\InvalidArgumentException $e) {
+            $this->jsonResponse(['error' => trans($e->getMessage())], 400);
+        }
+    }
+
+    /**
+     * POST /api/registry/collab/events/{share_id}/decline
+     *
+     * Body (JSON): { org_id, message? }
+     */
+    public function declineEventShare(string $shareId): void
+    {
+        $sid = $this->parseShareId($shareId);
+        $body = $this->readJsonBody();
+        $orgId = (int)($body['org_id'] ?? 0);
+        if ($orgId <= 0) {
+            $this->jsonResponse(['error' => trans('collab.errors.invalid_org_id')], 400);
+        }
+        $message = (string)($body['message'] ?? '');
+
+        try {
+            $result = $this->collabService->declineEventShare($sid, $orgId, $message);
+            $this->jsonResponse($result);
+        } catch (\InvalidArgumentException $e) {
+            $this->jsonResponse(['error' => trans($e->getMessage())], 400);
+        }
+    }
+
+    /**
+     * POST /api/registry/collab/events/{share_id}/withdraw
+     *
+     * Body (JSON): { org_id }
+     */
+    public function withdrawEventShare(string $shareId): void
+    {
+        $sid = $this->parseShareId($shareId);
+        $body = $this->readJsonBody();
+        $orgId = (int)($body['org_id'] ?? 0);
+        if ($orgId <= 0) {
+            $this->jsonResponse(['error' => trans('collab.errors.invalid_org_id')], 400);
+        }
+
+        try {
+            $result = $this->collabService->withdrawEventShare($sid, $orgId);
+            $this->jsonResponse($result);
+        } catch (\InvalidArgumentException $e) {
+            $this->jsonResponse(['error' => trans($e->getMessage())], 400);
+        }
+    }
+
+    /**
+     * POST /api/registry/collab/events/{share_id}/participants
+     *
+     * Body (JSON): { org_id, count }
+     */
+    public function updateEventShareParticipants(string $shareId): void
+    {
+        $sid = $this->parseShareId($shareId);
+        $body = $this->readJsonBody();
+        $orgId = (int)($body['org_id'] ?? 0);
+        if ($orgId <= 0) {
+            $this->jsonResponse(['error' => trans('collab.errors.invalid_org_id')], 400);
+        }
+        $count = (int)($body['count'] ?? 0);
+
+        $result = $this->collabService->updateEventShareParticipants($sid, $orgId, $count);
+        $this->jsonResponse($result);
+    }
+
+    /**
+     * GET /api/registry/collab/events/{share_id}/participants
+     */
+    public function getEventShareParticipants(string $shareId): void
+    {
+        $sid = $this->parseShareId($shareId);
+        $participants = $this->collabService->getEventShareParticipants($sid);
+        $this->jsonResponse(['participants' => $participants]);
+    }
+
+    /**
+     * POST /api/registry/collab/events/{share_id}/starcomms-members
+     *
+     * Body (JSON): { org_id, squads: [{squad_name, members, leader_discord_id}] }
+     */
+    public function pushStarCommsMembers(string $shareId): void
+    {
+        $sid = $this->parseShareId($shareId);
+        $body = $this->readJsonBody();
+        $orgId = (int)($body['org_id'] ?? 0);
+        if ($orgId <= 0) {
+            $this->jsonResponse(['error' => trans('collab.errors.invalid_org_id')], 400);
+        }
+        $squads = $body['squads'] ?? [];
+        if (!is_array($squads)) {
+            $squads = [];
+        }
+
+        $result = $this->collabService->pushStarCommsMembers($sid, $orgId, $squads);
+        $this->jsonResponse($result);
+    }
+
+    /**
+     * GET /api/registry/collab/events/{share_id}/starcomms-members?exclude={org_id}
+     */
+    public function getStarCommsMembers(string $shareId): void
+    {
+        $sid = $this->parseShareId($shareId);
+        $excludeOrgId = isset($_GET['exclude'])
+            ? (int)$_GET['exclude']
+            : null;
+
+        $members = $this->collabService->getStarCommsMembers($sid, $excludeOrgId);
+        $this->jsonResponse(['members' => $members]);
+    }
+
+    /**
+     * POST /api/registry/collab/events/{share_id}/claim-starcomms-host
+     *
+     * Body (JSON): { org_id }
+     */
+    public function claimStarCommsHost(string $shareId): void
+    {
+        $sid = $this->parseShareId($shareId);
+        $body = $this->readJsonBody();
+        $orgId = (int)($body['org_id'] ?? 0);
+        if ($orgId <= 0) {
+            $this->jsonResponse(['error' => trans('collab.errors.invalid_org_id')], 400);
+        }
+
+        try {
+            $result = $this->collabService->claimStarCommsHost($sid, $orgId);
+            $this->jsonResponse($result);
+        } catch (\InvalidArgumentException $e) {
+            $this->jsonResponse(['error' => trans($e->getMessage())], 400);
+        }
+    }
+
+    // -------------------------------------------------------------------------
     // Helpers
     // -------------------------------------------------------------------------
 
@@ -294,6 +549,17 @@ class CollabController extends Controller
             $this->jsonResponse(['error' => trans('collab.errors.invalid_org_id')], 400);
         }
         return (int)$orgId;
+    }
+
+    /**
+     * Parse and validate a positive integer share ID from the URL.
+     */
+    private function parseShareId(string $shareId): int
+    {
+        if ($shareId === '' || !ctype_digit($shareId)) {
+            $this->jsonResponse(['error' => trans('collab.errors.event_share_not_found')], 400);
+        }
+        return (int)$shareId;
     }
 
     /**

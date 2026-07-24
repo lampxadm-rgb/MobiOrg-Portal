@@ -423,4 +423,11 @@ return [
     'collab.errors.invalid_org_id' => 'ID organizzazione non valido.',
     'collab.errors.invalid_friend_org_id' => 'ID organizzazione amica non valido.',
     'collab.errors.org_not_found' => 'Organizzazione non trovata.',
+    'collab.errors.event_share_not_found' => 'Condivisione evento non trovata.',
+    'collab.errors.event_share_already_responded' => 'Questa condivisione evento ha già ricevuto risposta.',
+    'collab.errors.not_event_share_recipient' => 'La tua organizzazione non è la destinataria di questa condivisione evento.',
+    'collab.errors.cannot_respond_own_event_share' => 'Impossibile rispondere alla propria condivisione evento.',
+    'collab.errors.event_share_cancelled' => 'Questa condivisione evento è stata annullata.',
+    'collab.errors.starcomms_host_already_claimed' => 'L\'hosting Star Comms è già stato richiesto da un\'altra organizzazione.',
+    'collab.errors.event_share_not_accepted' => 'La tua organizzazione non ha accettato questa condivisione evento.',
 ];

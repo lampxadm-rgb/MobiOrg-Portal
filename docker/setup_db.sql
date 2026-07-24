@@ -406,6 +406,29 @@ ALTER SEQUENCE public.bank_transactions_id_seq OWNER TO dscu;
 
 ALTER SEQUENCE public.bank_transactions_id_seq OWNED BY public.bank_transactions.id;
 
+CREATE TABLE public.collab_relay_nets (
+    id integer NOT NULL,
+    event_id integer NOT NULL,
+    partner_org_id integer NOT NULL,
+    partner_squad_name text NOT NULL,
+    starcomms_net_uid character varying(64),
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+ALTER TABLE public.collab_relay_nets OWNER TO dscu;
+
+CREATE SEQUENCE public.collab_relay_nets_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+ALTER SEQUENCE public.collab_relay_nets_id_seq OWNER TO dscu;
+
+ALTER SEQUENCE public.collab_relay_nets_id_seq OWNED BY public.collab_relay_nets.id;
+
 CREATE TABLE public.discord_event_assignments (
     id integer NOT NULL,
     event_id integer NOT NULL,
@@ -481,7 +504,8 @@ CREATE TABLE public.discord_event_squads (
     name character varying(255) NOT NULL,
     published smallint DEFAULT 0,
     created_at timestamp without time zone DEFAULT CURRENT_TIMESTAMP,
-    starcomms_net_uid character varying(64) DEFAULT NULL::character varying
+    starcomms_net_uid character varying(64) DEFAULT NULL::character varying,
+    starcomms_archive_uid character varying(64) DEFAULT NULL::character varying
 );
 
 ALTER TABLE public.discord_event_squads OWNER TO dscu;
@@ -523,10 +547,19 @@ CREATE TABLE public.discord_events (
     is_paid smallint DEFAULT 0,
     location_type character varying(50) DEFAULT NULL::character varying,
     location_id integer,
-    operation_id integer
+    operation_id integer,
+    collab_share_id integer,
+    is_shared_copy smallint DEFAULT 0 NOT NULL,
+    collab_last_sync timestamp with time zone
 );
 
 ALTER TABLE public.discord_events OWNER TO dscu;
+
+COMMENT ON COLUMN public.discord_events.collab_share_id IS 'References portal collab_event_shares.id (app-enforced, no FK since cross-DB). NULL = not shared.';
+
+COMMENT ON COLUMN public.discord_events.is_shared_copy IS '1 = this event was created from a shared event invite. 0 = original or non-shared.';
+
+COMMENT ON COLUMN public.discord_events.collab_last_sync IS 'Last time event_data was pulled from portal (for metadata sync tracking). NULL = never synced.';
 
 CREATE TABLE public.discord_events_category (
     id integer NOT NULL,
@@ -1298,6 +1331,8 @@ ALTER TABLE ONLY public.assets ALTER COLUMN id SET DEFAULT nextval('public.asset
 
 ALTER TABLE ONLY public.bank_transactions ALTER COLUMN id SET DEFAULT nextval('public.bank_transactions_id_seq'::regclass);
 
+ALTER TABLE ONLY public.collab_relay_nets ALTER COLUMN id SET DEFAULT nextval('public.collab_relay_nets_id_seq'::regclass);
+
 ALTER TABLE ONLY public.discord_event_assignments ALTER COLUMN id SET DEFAULT nextval('public.discord_event_assignments_id_seq'::regclass);
 
 ALTER TABLE ONLY public.discord_event_signups ALTER COLUMN id SET DEFAULT nextval('public.discord_event_signups_id_seq'::regclass);
@@ -1354,6 +1389,12 @@ ALTER TABLE ONLY public.bank_transactions
 
 ALTER TABLE ONLY public.uex_cities
     ADD CONSTRAINT cities_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.collab_relay_nets
+    ADD CONSTRAINT collab_relay_nets_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.collab_relay_nets
+    ADD CONSTRAINT collab_relay_nets_unique UNIQUE (event_id, partner_org_id, partner_squad_name);
 
 ALTER TABLE ONLY public.uex_commodities
     ADD CONSTRAINT commodities_pkey PRIMARY KEY (id);
@@ -1513,6 +1554,12 @@ CREATE INDEX idx_bank_transactions_status ON public.bank_transactions USING btre
 
 CREATE INDEX idx_bank_transactions_target_user ON public.bank_transactions USING btree (target_user_id);
 
+CREATE INDEX idx_collab_relay_nets_event ON public.collab_relay_nets USING btree (event_id);
+
+CREATE INDEX idx_collab_relay_nets_org ON public.collab_relay_nets USING btree (partner_org_id);
+
+CREATE INDEX idx_discord_event_squads_starcomms_archive_uid ON public.discord_event_squads USING btree (starcomms_archive_uid) WHERE (starcomms_archive_uid IS NOT NULL);
+
 CREATE INDEX idx_discord_event_squads_starcomms_net_uid ON public.discord_event_squads USING btree (starcomms_net_uid) WHERE (starcomms_net_uid IS NOT NULL);
 
 CREATE INDEX idx_login_ip ON public.login_security USING btree (ip_address);
@@ -1615,6 +1662,9 @@ ALTER TABLE ONLY public.bank_transactions
 
 ALTER TABLE ONLY public.bank_transactions
     ADD CONSTRAINT bank_transactions_target_user_id_fkey FOREIGN KEY (target_user_id) REFERENCES public.users(id) ON DELETE SET NULL;
+
+ALTER TABLE ONLY public.collab_relay_nets
+    ADD CONSTRAINT collab_relay_nets_event_fk FOREIGN KEY (event_id) REFERENCES public.discord_events(id) ON DELETE CASCADE;
 
 ALTER TABLE ONLY public.discord_event_assignments
     ADD CONSTRAINT discord_event_assignments_event_id_fkey FOREIGN KEY (event_id) REFERENCES public.discord_events(id) ON DELETE CASCADE;
