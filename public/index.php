@@ -362,6 +362,11 @@ $dynamicRoutes = [
         \App\Controller\Api\CollabController::class, 'countPendingEventShares',
         fn($m) => [$m[1]],
     ],
+    // GET /api/registry/collab/events/accepted/{org_id}
+    '#^GET /api/registry/collab/events/accepted/(\d+)$#' => [
+        \App\Controller\Api\CollabController::class, 'listAcceptedIncomingShares',
+        fn($m) => [$m[1]],
+    ],
     // POST /api/registry/collab/events/{share_id}/accept
     '#^POST /api/registry/collab/events/(\d+)/accept$#' => [
         \App\Controller\Api\CollabController::class, 'acceptEventShare',
@@ -400,6 +405,19 @@ $dynamicRoutes = [
     // POST /api/registry/collab/events/{share_id}/claim-starcomms-host
     '#^POST /api/registry/collab/events/(\d+)/claim-starcomms-host$#' => [
         \App\Controller\Api\CollabController::class, 'claimStarCommsHost',
+        fn($m) => [$m[1]],
+    ],
+    // POST /api/registry/collab/events/{share_id}/local-ref
+    '#^POST /api/registry/collab/events/(\d+)/local-ref$#' => [
+        \App\Controller\Api\CollabController::class, 'updateEventShareLocalRef',
+        fn($m) => [$m[1]],
+    ],
+    // GET /api/registry/collab/events/{share_id} — full share detail + participants.
+    // IMPORTANT: must come AFTER the suffixed routes above (participants,
+    // starcomms-members, claim-starcomms-host) so the bare (\d+)$ pattern
+    // does not shadow them.
+    '#^GET /api/registry/collab/events/(\d+)$#' => [
+        \App\Controller\Api\CollabController::class, 'getEventShareDetail',
         fn($m) => [$m[1]],
     ],
     // GET /org/{id} — org detail

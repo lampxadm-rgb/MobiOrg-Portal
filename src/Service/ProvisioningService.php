@@ -318,6 +318,7 @@ class ProvisioningService
         $guildId = (string)($org['discord_guild_id'] ?? '');
         $botSecret = $org['bot_secret'] ?? '';
         $orgTimezone = $org['timezone'] ?? 'Europe/Rome';
+        $orgName = $org['name'] ?? '';
 
         $discordClientId = $_ENV['DISCORD_CLIENT_ID'] ?? '';
         $discordClientSecret = $_ENV['DISCORD_CLIENT_SECRET'] ?? '';

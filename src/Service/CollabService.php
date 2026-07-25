@@ -1136,6 +1136,30 @@ class CollabService
     }
 
     /**
+     * Update the local_event_ref on an existing accepted response.
+     *
+     * Called by the container after it creates its local event copy, so the
+     * "Accepted Event Shares" card can link back to the local event page.
+     * Only updates if the response is 'accepted' for this org.
+     */
+    public function updateEventShareLocalRef(int $shareId, int $orgId, string $localEventRef): array
+    {
+        $pdo = $this->collabDb()->getConnection();
+        $stmt = $pdo->prepare(
+            "UPDATE collab_event_responses
+             SET local_event_ref = :ref, updated_at = NOW()
+             WHERE event_share_id = :share_id AND org_id = :org_id
+               AND response = 'accepted'"
+        );
+        $stmt->execute([
+            ':share_id' => $shareId,
+            ':org_id'   => $orgId,
+            ':ref'      => $localEventRef,
+        ]);
+        return ['success' => true];
+    }
+
+    /**
      * Decline an event share.
      */
     public function declineEventShare(int $shareId, int $orgId, string $message = ''): array
@@ -1227,24 +1251,84 @@ class CollabService
     /**
      * Update (upsert) the participant count for an org in a share.
      */
-    public function updateEventShareParticipants(int $shareId, int $orgId, int $count): array
+    public function updateEventShareParticipants(int $shareId, int $orgId, int $count, array $vehicleList = []): array
     {
         $pdo = $this->collabDb()->getConnection();
         $stmt = $pdo->prepare(
             'INSERT INTO collab_event_participants
-                (event_share_id, org_id, participant_count, updated_at)
-             VALUES (:share_id, :org_id, :count, NOW())
+                (event_share_id, org_id, participant_count, vehicle_list, updated_at)
+             VALUES (:share_id, :org_id, :count, :vehicles, NOW())
              ON CONFLICT (event_share_id, org_id) DO UPDATE SET
                 participant_count = EXCLUDED.participant_count,
+                vehicle_list = EXCLUDED.vehicle_list,
                 updated_at = NOW()'
         );
         $stmt->execute([
             ':share_id' => $shareId,
             ':org_id'   => $orgId,
             ':count'    => max(0, $count),
+            ':vehicles' => json_encode(array_values($vehicleList)),
         ]);
 
         return ['success' => true];
+    }
+
+    /**
+     * Get a single event share detail (share + participants).
+     *
+     * Returns the formatted share (with from_org/to_org resolved) plus the
+     * list of accepted-org participant counts. Used by the container event
+     * page and the bot to render cross-org participant info.
+     *
+     * @return array{share: array|null, participants: array}|null
+     */
+    public function getEventShareDetail(int $shareId): ?array
+    {
+        $row = $this->getRawEventShare($shareId);
+        if ($row === null) {
+            return null;
+        }
+        return [
+            'share'        => $this->formatEventShare($row),
+            'participants' => $this->getEventShareParticipants($shareId),
+        ];
+    }
+
+    /**
+     * List incoming event shares already accepted by an org.
+     *
+     * Queries collab_event_responses WHERE org_id = :org AND response =
+     * 'accepted', JOINed with collab_event_shares (status != 'cancelled').
+     * Each returned share is enriched with the local_event_ref recorded at
+     * accept time so the container can link to its local event copy.
+     *
+     * @return list<array>
+     */
+    public function listAcceptedIncomingShares(int $orgId): array
+    {
+        $pdo = $this->collabDb()->getConnection();
+        $stmt = $pdo->prepare(
+            "SELECT s.id, s.from_org_id, s.to_org_id, s.original_event_ref,
+                    s.status, s.message, s.event_data, s.event_data_updated_at,
+                    s.notified_at, s.expires_at, s.created_at,
+                    r.local_event_ref, r.category_name, r.responded_at
+             FROM collab_event_responses r
+             JOIN collab_event_shares s ON s.id = r.event_share_id
+             WHERE r.org_id = :org_id
+               AND r.response = 'accepted'
+               AND s.status <> 'cancelled'
+             ORDER BY r.responded_at DESC"
+        );
+        $stmt->execute([':org_id' => $orgId]);
+        $out = [];
+        foreach ($stmt->fetchAll() as $row) {
+            $share = $this->formatEventShare($row);
+            $share['local_event_ref'] = $row['local_event_ref'];
+            $share['category_name']   = $row['category_name'];
+            $share['responded_at']    = $row['responded_at'];
+            $out[] = $share;
+        }
+        return $out;
     }
 
     /**
@@ -1253,12 +1337,17 @@ class CollabService
     public function getEventShareParticipants(int $shareId): array
     {
         $pdo = $this->collabDb()->getConnection();
+        // Include both accepted recipient orgs (via collab_event_responses)
+        // AND the sender org (from_org_id) which has no response row but
+        // pushes its own participant count to collab_event_participants.
         $stmt = $pdo->prepare(
-            'SELECT p.org_id, p.participant_count, p.updated_at
+            'SELECT p.org_id, p.participant_count, p.vehicle_list, p.updated_at
              FROM collab_event_participants p
-             JOIN collab_event_responses r
+             LEFT JOIN collab_event_responses r
                ON r.event_share_id = p.event_share_id AND r.org_id = p.org_id
-             WHERE p.event_share_id = :share_id AND r.response = :accepted
+             JOIN collab_event_shares s ON s.id = p.event_share_id
+             WHERE p.event_share_id = :share_id
+               AND (r.response = :accepted OR p.org_id = s.from_org_id)
              ORDER BY p.org_id'
         );
         $stmt->execute([':share_id' => $shareId, ':accepted' => 'accepted']);
@@ -1271,6 +1360,7 @@ class CollabService
             $out[] = [
                 'org'               => $resolved,
                 'participant_count' => (int)$row['participant_count'],
+                'vehicle_list'      => json_decode($row['vehicle_list'] ?? '[]', true) ?: [],
                 'updated_at'        => $row['updated_at'],
             ];
         }

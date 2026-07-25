@@ -452,7 +452,7 @@ class CollabController extends Controller
     /**
      * POST /api/registry/collab/events/{share_id}/participants
      *
-     * Body (JSON): { org_id, count }
+     * Body (JSON): { org_id, count, vehicle_list? }
      */
     public function updateEventShareParticipants(string $shareId): void
     {
@@ -463,8 +463,12 @@ class CollabController extends Controller
             $this->jsonResponse(['error' => trans('collab.errors.invalid_org_id')], 400);
         }
         $count = (int)($body['count'] ?? 0);
+        $vehicleList = $body['vehicle_list'] ?? [];
+        if (!is_array($vehicleList)) {
+            $vehicleList = [];
+        }
 
-        $result = $this->collabService->updateEventShareParticipants($sid, $orgId, $count);
+        $result = $this->collabService->updateEventShareParticipants($sid, $orgId, $count, $vehicleList);
         $this->jsonResponse($result);
     }
 
@@ -476,6 +480,55 @@ class CollabController extends Controller
         $sid = $this->parseShareId($shareId);
         $participants = $this->collabService->getEventShareParticipants($sid);
         $this->jsonResponse(['participants' => $participants]);
+    }
+
+    /**
+     * GET /api/registry/collab/events/{share_id}
+     *
+     * Returns the full share detail (share + participants) for an event share.
+     * Used by the container event page and the bot to render cross-org
+     * participant info. Does not filter by org — the caller filters its own.
+     */
+    public function getEventShareDetail(string $shareId): void
+    {
+        $sid = $this->parseShareId($shareId);
+        $detail = $this->collabService->getEventShareDetail($sid);
+        if ($detail === null) {
+            $this->jsonResponse(['error' => trans('collab.errors.event_share_not_found')], 404);
+        }
+        $this->jsonResponse($detail);
+    }
+
+    /**
+     * GET /api/registry/collab/events/accepted/{org_id}
+     *
+     * Returns the event shares already accepted by an org (with local_event_ref).
+     */
+    public function listAcceptedIncomingShares(string $orgId): void
+    {
+        $id = $this->parseOrgId($orgId);
+        $shares = $this->collabService->listAcceptedIncomingShares($id);
+        $this->jsonResponse(['shares' => $shares]);
+    }
+
+    /**
+     * POST /api/registry/collab/events/{share_id}/local-ref
+     *
+     * Body (JSON): { org_id, local_event_ref }
+     * Updates the local_event_ref on an accepted response so the container's
+     * "Accepted Event Shares" card can link back to the local event page.
+     */
+    public function updateEventShareLocalRef(string $shareId): void
+    {
+        $sid = $this->parseShareId($shareId);
+        $body = $this->readJsonBody();
+        $orgId = (int)($body['org_id'] ?? 0);
+        if ($orgId <= 0) {
+            $this->jsonResponse(['error' => trans('collab.errors.invalid_org_id')], 400);
+        }
+        $ref = (string)($body['local_event_ref'] ?? '');
+        $result = $this->collabService->updateEventShareLocalRef($sid, $orgId, $ref);
+        $this->jsonResponse($result);
     }
 
     /**
