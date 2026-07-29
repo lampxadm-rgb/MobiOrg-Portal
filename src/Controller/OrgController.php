@@ -702,10 +702,14 @@ class OrgController extends Controller
 
         if ($result['success']) {
             if ($this->isHtmx()) {
-                // HTMX: render the polling status partial (replaces the button area)
-                $provStatus = $this->provisioningService()->getProvisionStatus($org['slug']);
+                // HTMX: render the polling status partial (replaces the button area).
+                // Pass 'running' directly — provisionAsync() just launched the
+                // background script, but the status file may not yet contain
+                // "running" (race condition with nohup). Re-reading getProvisionStatus()
+                // here can return 'none' (file not created yet) or a stale value
+                // from a previous run, causing the button to vanish with no replacement.
                 $this->renderPartial('orgs/_provision_status', [
-                    'status' => $provStatus['status'],
+                    'status' => 'running',
                     'orgId'  => $id,
                 ]);
                 return;
@@ -761,10 +765,19 @@ class OrgController extends Controller
         // (the provision log file persists in /tmp/)
         if ($type === 'provision') {
             $result = $this->provisioningService()->getProvisionLog($slug, $lines);
+
+            // If provisioning is running, tell the partial to auto-poll so the
+            // log streams live (every 3s) without a manual page reload.
+            $provStatus = $this->provisioningService()->getProvisionStatus($slug);
+            $pollUrl = ($provStatus['status'] === 'running')
+                ? '/org/' . $id . '/logs?type=provision&lines=' . $lines
+                : null;
+
             $this->renderPartial('orgs/_logs', [
                 'logs'    => $result['output'],
                 'success' => $result['success'],
                 'error'   => null,
+                'pollUrl' => $pollUrl,
             ]);
             return;
         }

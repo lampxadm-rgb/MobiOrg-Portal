@@ -28,15 +28,41 @@ declare(strict_types=1);
         </div>
     </div>
 <?php elseif ($status === 'success'): ?>
-    <div class="alert alert-success py-2 mb-0">
+    <div class="alert alert-success py-2 mb-2">
         <i class="bi bi-check-circle"></i>
         <?= htmlspecialchars(trans('org.provision_success')) ?>
     </div>
+    <!-- Restore the reprovision button -->
+    <form method="POST" action="/org/<?= (int)$orgId ?>/reprovision"
+        hx-post="/org/<?= (int)$orgId ?>/reprovision"
+        hx-target="#provision-button-area"
+        hx-swap="innerHTML"
+        hx-disabled-elt="this">
+        <?= csrf_field() ?>
+        <button type="submit" class="btn btn-outline-info w-100">
+            <span class="spinner-grow spinner-grow-sm htmx-indicator" role="status" aria-hidden="true"></span>
+            <i class="bi bi-arrow-repeat"></i>
+            <?= htmlspecialchars(trans('org.reprovision')) ?>
+        </button>
+    </form>
 <?php elseif ($status === 'failed'): ?>
-    <div class="alert alert-danger py-2 mb-0">
+    <div class="alert alert-danger py-2 mb-2">
         <i class="bi bi-x-circle"></i>
         <?= htmlspecialchars(trans('org.provisioning.failed')) ?>
     </div>
+    <!-- Restore the reprovision button -->
+    <form method="POST" action="/org/<?= (int)$orgId ?>/reprovision"
+        hx-post="/org/<?= (int)$orgId ?>/reprovision"
+        hx-target="#provision-button-area"
+        hx-swap="innerHTML"
+        hx-disabled-elt="this">
+        <?= csrf_field() ?>
+        <button type="submit" class="btn btn-outline-info w-100">
+            <span class="spinner-grow spinner-grow-sm htmx-indicator" role="status" aria-hidden="true"></span>
+            <i class="bi bi-arrow-repeat"></i>
+            <?= htmlspecialchars(trans('org.reprovision')) ?>
+        </button>
+    </form>
 <?php else: ?>
     <!-- Resting state: no status file yet -->
 <?php endif; ?>

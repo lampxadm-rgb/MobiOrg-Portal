@@ -24,8 +24,9 @@ use App\Util\VapidKeyGenerator;
  * Idempotency: re-provisioning an already-active org regenerates docker-compose
  * + docker compose up -d (no duplicates); --force-recreate is used on reprovision.
  *
- * Security note: docker, certbot, a2ensite, a2dissite, systemctl require root.
- * The web user must have passwordless sudo for these commands via sudoers.
+ * Security note: docker, certbot, a2ensite, a2dissite, systemctl, tee, and rm
+ * (on sites-enabled/) require root. The web user must have passwordless sudo
+ * for these commands via sudoers (see .github/domains/portal.md §7 "Sudoers").
  */
 class ProvisioningService
 {
@@ -1435,11 +1436,27 @@ BASH;
     /**
      * Enable a vhost: a2ensite + systemctl reload apache2.
      *
+     * If a stale real file (not a symlink) exists in sites-enabled/ (e.g. left
+     * behind by a manual copy or an older provisioning run), a2ensite refuses
+     * to touch it with "ERROR: Site {slug} not properly enabled: ... is a real
+     * file, not touching it". We detect and remove such real files first, then
+     * re-run a2ensite so it can create the proper symlink.
+     *
      * @param string $slug Org slug
      * @return array{success: bool, output: string}
      */
     public function enableVhost(string $slug): array
     {
+        $enabledPath = '/etc/apache2/sites-enabled/' . $slug . '.conf';
+
+        // a2ensite only creates symlinks. If a real file (not symlink) already
+        // occupies the target path, a2ensite aborts with an error. Remove it
+        // first so a2ensite can create the proper symlink.
+        if (is_file($enabledPath) && !is_link($enabledPath)) {
+            $rmCmd = sprintf('sudo rm -f %s 2>&1', escapeshellarg($enabledPath));
+            $this->executeCommand($rmCmd);
+        }
+
         $cmd = sprintf('sudo a2ensite %s && sudo systemctl reload apache2 2>&1', escapeshellarg($slug));
         $result = $this->executeCommand($cmd);
 

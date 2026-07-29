@@ -379,6 +379,18 @@ run_db_update() {
 setup_apache() {
     log "Configurazione Apache..."
     
+    # Pulisci PID file e socket directory stale.
+    # docker restart NON ricrea il container: il filesystem /var/run persiste,
+    # quindi apache2.pid sopravvive contenente il PID del run precedente.
+    # Supervisord avvia postgresql (priority=10) prima di Apache (priority=20):
+    # se postgresql riceve lo stesso PID del file stale, Apache rifiuta di
+    # partire ("httpd (pid X) already running") ed esce con status 0,
+    # mandando Apache in FATAL state dopo i retry.
+    rm -f /var/run/apache2/apache2.pid /var/run/apache2/*.pid 2>/dev/null
+    rm -rf /var/run/apache2/socks 2>/dev/null
+    mkdir -p /var/run/apache2/socks
+    chown www-data:root /var/run/apache2/socks 2>/dev/null
+
     # Aggiunge la porta 81 per il vhost delle API bot ( rete interna dsc-net )
     if ! grep -q '^Listen 81' /etc/apache2/ports.conf 2>/dev/null; then
         echo 'Listen 81' >> /etc/apache2/ports.conf
