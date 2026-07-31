@@ -429,5 +429,7 @@ return [
     'collab.errors.cannot_respond_own_event_share' => 'Impossibile rispondere alla propria condivisione evento.',
     'collab.errors.event_share_cancelled' => 'Questa condivisione evento è stata annullata.',
     'collab.errors.starcomms_host_already_claimed' => 'L\'hosting Star Comms è già stato richiesto da un\'altra organizzazione.',
+    'collab.errors.starcomms_not_eligible' => 'La tua organizzazione non è partecipe di questa condivisione evento.',
+    'collab.errors.starcomms_not_host' => 'La tua organizzazione non è l\'host Star Comms corrente.',
     'collab.errors.event_share_not_accepted' => 'La tua organizzazione non ha accettato questa condivisione evento.',
 ];

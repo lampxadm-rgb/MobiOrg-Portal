@@ -429,5 +429,9 @@ return [
     'collab.errors.cannot_respond_own_event_share' => 'Cannot respond to your own event share.',
     'collab.errors.event_share_cancelled' => 'This event share has been cancelled.',
     'collab.errors.starcomms_host_already_claimed' => 'Star Comms hosting has already been claimed by another organization.',
+    'collab.errors.starcomms_not_eligible' => 'Your organization is not a participant of this event share.',
+    'collab.errors.starcomms_not_host' => 'Your organization is not the current Star Comms host.',
+    'collab.errors.starcomms_not_eligible' => 'Your organization is not a participant of this event share.',
+    'collab.errors.starcomms_not_host' => 'Your organization is not the current Star Comms host.',
     'collab.errors.event_share_not_accepted' => 'Your organization has not accepted this event share.',
 ];

@@ -152,7 +152,7 @@ class CollabService
         $pdo = $this->collabDb()->getConnection();
         $stmt = $pdo->prepare(
             'SELECT org_id, visibility, share_warehouses, share_trade,
-                    share_events, shared_warehouses, description, updated_at
+                    share_events, share_starcomms, shared_warehouses, description, updated_at
              FROM collab_settings
              WHERE org_id = :org_id'
         );
@@ -166,6 +166,7 @@ class CollabService
                 'share_warehouses' => false,
                 'share_trade'      => false,
                 'share_events'     => false,
+                'share_starcomms'  => false,
                 'shared_warehouses'=> [],
                 'description'      => '',
                 'updated_at'       => null,
@@ -178,6 +179,7 @@ class CollabService
             'share_warehouses' => (bool)$row['share_warehouses'],
             'share_trade'      => (bool)$row['share_trade'],
             'share_events'     => (bool)$row['share_events'],
+            'share_starcomms'  => (bool)($row['share_starcomms'] ?? false),
             'shared_warehouses'=> json_decode($row['shared_warehouses'] ?? '[]', true) ?: [],
             'description'      => $row['description'] ?? '',
             'updated_at'       => $row['updated_at'],
@@ -188,7 +190,7 @@ class CollabService
      * Update (upsert) the collaboration settings for an org.
      *
      * @param array $data visibility, share_warehouses, share_trade,
-     *                    share_events, shared_warehouses, description
+     *                    share_events, share_starcomms, shared_warehouses, description
      */
     public function updateSettings(int $orgId, array $data): array
     {
@@ -204,6 +206,7 @@ class CollabService
         $shareWarehouses = (bool)($data['share_warehouses'] ?? false);
         $shareTrade      = (bool)($data['share_trade'] ?? false);
         $shareEvents     = (bool)($data['share_events'] ?? false);
+        $shareStarcomms  = (bool)($data['share_starcomms'] ?? false);
 
         $sharedWarehouses = $data['shared_warehouses'] ?? [];
         if (!is_array($sharedWarehouses)) {
@@ -221,13 +224,14 @@ class CollabService
         $stmt = $pdo->prepare(
             'INSERT INTO collab_settings
                 (org_id, visibility, share_warehouses, share_trade, share_events,
-                 shared_warehouses, description, updated_at)
-             VALUES (:org_id, :visibility, :sw, :st, :se, :swh, :desc, NOW())
+                 share_starcomms, shared_warehouses, description, updated_at)
+             VALUES (:org_id, :visibility, :sw, :st, :se, :ssc, :swh, :desc, NOW())
              ON CONFLICT (org_id) DO UPDATE SET
                 visibility       = EXCLUDED.visibility,
                 share_warehouses = EXCLUDED.share_warehouses,
                 share_trade      = EXCLUDED.share_trade,
                 share_events     = EXCLUDED.share_events,
+                share_starcomms  = EXCLUDED.share_starcomms,
                 shared_warehouses= EXCLUDED.shared_warehouses,
                 description     = EXCLUDED.description,
                 updated_at      = NOW()'
@@ -241,6 +245,7 @@ class CollabService
             ':sw'         => $shareWarehouses ? 't' : 'f',
             ':st'         => $shareTrade ? 't' : 'f',
             ':se'         => $shareEvents ? 't' : 'f',
+            ':ssc'        => $shareStarcomms ? 't' : 'f',
             ':swh'        => json_encode($sharedWarehouses),
             ':desc'       => $description,
         ]);
@@ -478,7 +483,7 @@ class CollabService
         // 1. All 'open' orgs (excluding self)
         $stmt = $pdo->prepare(
             'SELECT s.org_id, s.share_warehouses, s.share_trade, s.share_events,
-                    s.shared_warehouses, s.description
+                    s.share_starcomms, s.shared_warehouses, s.description
              FROM collab_settings s
              WHERE s.visibility = :open AND s.org_id <> :self
              ORDER BY s.updated_at DESC'
@@ -492,7 +497,7 @@ class CollabService
             $placeholders = implode(',', array_fill(0, count($friendIds), '?'));
             $stmt2 = $pdo->prepare(
                 "SELECT s.org_id, s.share_warehouses, s.share_trade, s.share_events,
-                        s.shared_warehouses, s.description
+                        s.share_starcomms, s.shared_warehouses, s.description
                  FROM collab_settings s
                  WHERE s.visibility = 'friends_only' AND s.org_id IN ($placeholders)
                  ORDER BY s.updated_at DESC"
@@ -514,6 +519,7 @@ class CollabService
                 'share_warehouses' => (bool)$row['share_warehouses'],
                 'share_trade'      => (bool)$row['share_trade'],
                 'share_events'     => (bool)$row['share_events'],
+                'share_starcomms'  => (bool)($row['share_starcomms'] ?? false),
                 'shared_warehouses'=> json_decode($row['shared_warehouses'] ?? '[]', true) ?: [],
                 'description'      => $row['description'] ?? '',
             ];
@@ -1434,6 +1440,9 @@ class CollabService
     /**
      * Claim Star Comms hosting for an event share.
      * First-come-first-served: only succeeds if no host is already set.
+     * Override defense-in-depth: if the current host has lost
+     * share_starcomms eligibility (flag set to false in collab_settings),
+     * the claim is allowed to replace them.
      */
     public function claimStarCommsHost(int $shareId, int $orgId): array
     {
@@ -1448,7 +1457,21 @@ class CollabService
         $currentHost = $eventData['starcomms_host_org_id'] ?? null;
 
         if ($currentHost !== null && (int)$currentHost !== $orgId) {
-            throw new \InvalidArgumentException('collab.errors.starcomms_host_already_claimed');
+            // Defense-in-depth override: allow the claim if the current host
+            // no longer has share_starcomms enabled in collab_settings.
+            if (!$this->orgSharesStarcomms((int)$currentHost)) {
+                // Current host lost eligibility — allow takeover
+            } else {
+                throw new \InvalidArgumentException('collab.errors.starcomms_host_already_claimed');
+            }
+        }
+
+        // Verify the claiming org is a participant (sender or accepted recipient)
+        $fromOrgId = (int)$share['from_org_id'];
+        $isSender   = $fromOrgId === $orgId;
+        $isAccepted = $this->orgAcceptedShare($shareId, $orgId);
+        if (!$isSender && !$isAccepted) {
+            throw new \InvalidArgumentException('collab.errors.starcomms_not_eligible');
         }
 
         // Set this org as host
@@ -1468,6 +1491,75 @@ class CollabService
         ]);
 
         return ['success' => true];
+    }
+
+    /**
+     * Release Star Comms hosting for an event share (internal — called by
+     * the host container when Premium is dropped). Only succeeds if the
+     * caller is the current host. Clears host fields in event_data.
+     */
+    public function releaseStarCommsHost(int $shareId, int $orgId): array
+    {
+        $pdo = $this->collabDb()->getConnection();
+
+        $share = $this->getRawEventShare($shareId);
+        if ($share === null) {
+            throw new \InvalidArgumentException('collab.errors.event_share_not_found');
+        }
+
+        $eventData = json_decode($share['event_data'] ?? '{}', true) ?: [];
+        $currentHost = $eventData['starcomms_host_org_id'] ?? null;
+
+        if ($currentHost === null) {
+            // Already released — idempotent success
+            return ['success' => true];
+        }
+        if ((int)$currentHost !== $orgId) {
+            throw new \InvalidArgumentException('collab.errors.starcomms_not_host');
+        }
+
+        $eventData['starcomms_host_org_id'] = null;
+        $eventData['starcomms_host_org_name'] = null;
+
+        $stmt = $pdo->prepare(
+            'UPDATE collab_event_shares
+             SET event_data = :data, event_data_updated_at = NOW()
+             WHERE id = :id'
+        );
+        $stmt->execute([
+            ':data' => json_encode($eventData),
+            ':id'   => $shareId,
+        ]);
+
+        return ['success' => true];
+    }
+
+    /**
+     * Check if an org has share_starcomms enabled in collab_settings.
+     */
+    private function orgSharesStarcomms(int $orgId): bool
+    {
+        $pdo = $this->collabDb()->getConnection();
+        $stmt = $pdo->prepare(
+            'SELECT share_starcomms FROM collab_settings WHERE org_id = :org_id'
+        );
+        $stmt->execute([':org_id' => $orgId]);
+        $row = $stmt->fetch();
+        return $row !== false && (bool)$row['share_starcomms'];
+    }
+
+    /**
+     * Check if an org has accepted a given event share.
+     */
+    private function orgAcceptedShare(int $shareId, int $orgId): bool
+    {
+        $pdo = $this->collabDb()->getConnection();
+        $stmt = $pdo->prepare(
+            'SELECT 1 FROM collab_event_responses
+             WHERE event_share_id = :sid AND org_id = :oid AND response = :accepted'
+        );
+        $stmt->execute([':sid' => $shareId, ':oid' => $orgId, ':accepted' => 'accepted']);
+        return $stmt->fetch() !== false;
     }
 
     // -------------------------------------------------------------------------

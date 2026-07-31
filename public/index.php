@@ -407,6 +407,11 @@ $dynamicRoutes = [
         \App\Controller\Api\CollabController::class, 'claimStarCommsHost',
         fn($m) => [$m[1]],
     ],
+    // POST /api/registry/collab/events/{share_id}/release-starcomms-host (internal)
+    '#^POST /api/registry/collab/events/(\d+)/release-starcomms-host$#' => [
+        \App\Controller\Api\CollabController::class, 'releaseStarCommsHost',
+        fn($m) => [$m[1]],
+    ],
     // POST /api/registry/collab/events/{share_id}/local-ref
     '#^POST /api/registry/collab/events/(\d+)/local-ref$#' => [
         \App\Controller\Api\CollabController::class, 'updateEventShareLocalRef',

@@ -589,6 +589,30 @@ class CollabController extends Controller
         }
     }
 
+    /**
+     * POST /api/registry/collab/events/{share_id}/release-starcomms-host
+     *
+     * Body (JSON): { org_id } — must be the current host.
+     * Internal endpoint (no UI button) called by the host container when
+     * Premium is dropped, after archiving relay nets.
+     */
+    public function releaseStarCommsHost(string $shareId): void
+    {
+        $sid = $this->parseShareId($shareId);
+        $body = $this->readJsonBody();
+        $orgId = (int)($body['org_id'] ?? 0);
+        if ($orgId <= 0) {
+            $this->jsonResponse(['error' => trans('collab.errors.invalid_org_id')], 400);
+        }
+
+        try {
+            $result = $this->collabService->releaseStarCommsHost($sid, $orgId);
+            $this->jsonResponse($result);
+        } catch (\InvalidArgumentException $e) {
+            $this->jsonResponse(['error' => trans($e->getMessage())], 400);
+        }
+    }
+
     // -------------------------------------------------------------------------
     // Helpers
     // -------------------------------------------------------------------------

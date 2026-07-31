@@ -102,3 +102,11 @@ CREATE TABLE IF NOT EXISTS collab_relay_nets (
 
 CREATE INDEX IF NOT EXISTS idx_collab_relay_nets_event ON collab_relay_nets (event_id);
 CREATE INDEX IF NOT EXISTS idx_collab_relay_nets_org   ON collab_relay_nets (partner_org_id);
+
+-- ---------------------------------------------------------------------------
+-- Star Comms sharing: add share_starcomms flag to collab_settings (portal DB).
+-- Self-declaration: container gates the checkbox on isNetGenerationActive().
+-- NOTE: this migration targets the PORTAL collab_db, not the container DB.
+--   sudo -u postgres psql -d collab_db -c "ALTER TABLE collab_settings
+--   ADD COLUMN IF NOT EXISTS share_starcomms BOOLEAN NOT NULL DEFAULT false;"
+-- Applied separately via portal/migration/collab_add_share_starcomms.sql.
