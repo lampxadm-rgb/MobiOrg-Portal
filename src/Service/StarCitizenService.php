@@ -158,7 +158,10 @@ class StarCitizenService
         // imagepng needs a .png extension to work reliably on some systems;
         // rename the tempnam file
         $pngPath = $pngTmp . '.png';
-        imagepng($sourceImage, $pngPath);
+        // Preserve alpha transparency (RSI logos are PNG with transparency)
+        imagealphablending($sourceImage, false);
+        imagesavealpha($sourceImage, true);
+        imagepng($sourceImage, $pngPath, 0); // level 0 = no compression, lossless
         imagedestroy($sourceImage);
         @unlink($pngTmp);
 
@@ -166,7 +169,7 @@ class StarCitizenService
     }
 
     /**
-     * Generate a 32×32 favicon.ico (PNG format) from a logo image.
+     * Generate a 64×64 favicon.ico (PNG format) from a logo image.
      *
      * @param string $logoPath Path to a readable image file (PNG/JPG/GIF/WebP)
      * @return string|null     Temporary file path to the favicon, or null on failure
@@ -183,16 +186,17 @@ class StarCitizenService
             return null;
         }
 
-        $favicon = imagecreatetruecolor(32, 32);
+        $favSize = 64;
+        $favicon = imagecreatetruecolor($favSize, $favSize);
         imagealphablending($favicon, false);
         imagesavealpha($favicon, true);
         $transparent = imagecolorallocatealpha($favicon, 255, 255, 255, 127);
-        imagefilledrectangle($favicon, 0, 0, 32, 32, $transparent);
+        imagefilledrectangle($favicon, 0, 0, $favSize, $favSize, $transparent);
 
         $width  = imagesx($sourceImage);
         $height = imagesy($sourceImage);
 
-        imagecopyresampled($favicon, $sourceImage, 0, 0, 0, 0, 32, 32, $width, $height);
+        imagecopyresampled($favicon, $sourceImage, 0, 0, 0, 0, $favSize, $favSize, $width, $height);
 
         $favTmp = tempnam(sys_get_temp_dir(), 'sc_fav_');
         if ($favTmp === false) {
@@ -202,7 +206,8 @@ class StarCitizenService
         }
 
         $favPath = $favTmp . '.ico';
-        imagepng($favicon, $favPath);
+        imagesavealpha($favicon, true);
+        imagepng($favicon, $favPath, 0); // level 0 = no compression, lossless
         imagedestroy($favicon);
         imagedestroy($sourceImage);
         @unlink($favTmp);
