@@ -845,6 +845,11 @@ class CollabService
             throw new \InvalidArgumentException('collab.errors.org_not_active');
         }
 
+        // Validate sender has event sharing enabled
+        if (!$this->orgSharesEvents($fromOrgId)) {
+            throw new \InvalidArgumentException('collab.errors.event_share_not_enabled');
+        }
+
         $toOrgIds = $data['to_org_ids'] ?? [];
         if (!is_array($toOrgIds)) {
             $toOrgIds = [];
@@ -886,8 +891,35 @@ class CollabService
         $pdo = $this->collabDb()->getConnection();
         $shares = [];
 
+        // --- Idempotency: check for existing active shares for this event ---
+        $existingShares = $this->getEventSharesForEvent($fromOrgId, $originalEventRef);
+        $hasExistingBroadcast = false;
+        $existingTargetOrgIds = [];
+        $firstShareId = null;
+
+        foreach ($existingShares as $existing) {
+            if ($firstShareId === null) {
+                $firstShareId = $existing['id'];
+            }
+            if ($existing['is_broadcast']) {
+                $hasExistingBroadcast = true;
+            } elseif ($existing['to_org'] !== null) {
+                $existingTargetOrgIds[] = $existing['to_org']['id'];
+            }
+        }
+
         if (empty($toOrgIds)) {
-            // Broadcast: single row with to_org_id = NULL
+            // Broadcast requested
+            if ($hasExistingBroadcast) {
+                // Already broadcast — reject, can't re-broadcast
+                throw new \InvalidArgumentException('collab.errors.event_share_already_broadcast');
+            }
+            // If there are existing targeted shares, adding a broadcast would be
+            // contradictory — reject and tell the user to cancel targeted first
+            if (!empty($existingTargetOrgIds)) {
+                throw new \InvalidArgumentException('collab.errors.event_share_has_targeted');
+            }
+            // Insert new broadcast row
             $stmt = $pdo->prepare(
                 'INSERT INTO collab_event_shares
                     (from_org_id, to_org_id, original_event_ref, status, message,
@@ -906,7 +938,13 @@ class CollabService
             ]);
             $shares[] = $this->formatEventShare($stmt->fetch());
         } else {
-            // Targeted: one row per target
+            // Targeted: one row per target — skip orgs that already have a share
+            if ($hasExistingBroadcast) {
+                // Can't add targeted if broadcast already exists
+                throw new \InvalidArgumentException('collab.errors.event_share_already_broadcast');
+            }
+            $newTargetIds = array_diff($toOrgIds, $existingTargetOrgIds);
+            
             foreach ($toOrgIds as $targetId) {
                 $stmt = $pdo->prepare(
                     'INSERT INTO collab_event_shares
@@ -929,7 +967,90 @@ class CollabService
             }
         }
 
+        // If no new shares were created (all targets already invited), return
+        // the existing shares so the caller gets the current state.
+        if (empty($shares) && $firstShareId !== null) {
+            $existingRows = $this->getEventSharesForEvent($fromOrgId, $originalEventRef);
+            foreach ($existingRows as $existing) {
+                $rawRow = $this->getRawEventShare($existing['id']);
+                if ($rawRow !== null) {
+                    $shares[] = $this->formatEventShare($rawRow);
+                }
+            }
+        }
+
         return ['shares' => $shares];
+    }
+
+    /**
+     * List all event shares for a given event (by original_event_ref + from_org_id).
+     *
+     * Aggregates all share rows (broadcast + targeted) for the same event,
+     * attaching responses to each. Used by the container share modal to show
+     * the current sharing state.
+     *
+     * @return array List of formatted shares (with responses)
+     */
+    public function getEventSharesForEvent(int $fromOrgId, string $originalEventRef): array
+    {
+        if ($originalEventRef === '') {
+            return [];
+        }
+        $pdo = $this->collabDb()->getConnection();
+        $stmt = $pdo->prepare(
+            "SELECT id, from_org_id, to_org_id, original_event_ref, status,
+                    message, event_data, event_data_updated_at, notified_at,
+                    expires_at, created_at
+             FROM collab_event_shares
+             WHERE from_org_id = :from AND original_event_ref = :ref
+               AND status <> 'cancelled'
+             ORDER BY created_at ASC"
+        );
+        $stmt->execute([':from' => $fromOrgId, ':ref' => $originalEventRef]);
+        $shares = [];
+        foreach ($stmt->fetchAll() as $row) {
+            $share = $this->formatEventShare($row);
+            $share['responses'] = $this->getEventShareResponses($share['id']);
+            $shares[] = $share;
+        }
+        return $shares;
+    }
+
+    /**
+     * Cancel a specific targeted event share for a single recipient org.
+     *
+     * Only the sender can cancel. Sets the share row status to 'cancelled'.
+     * Does NOT affect other share rows for the same event.
+     *
+     * @param int $shareId The specific share row to cancel
+     * @param int $fromOrgId The sender org id (for authorization)
+     * @param int $toOrgId The recipient org id (must match the share's to_org_id)
+     */
+    public function cancelEventShareForOrg(int $shareId, int $fromOrgId, int $toOrgId): array
+    {
+        $pdo = $this->collabDb()->getConnection();
+
+        $share = $this->getRawEventShare($shareId);
+        if ($share === null) {
+            throw new \InvalidArgumentException('collab.errors.event_share_not_found');
+        }
+        if ((int)$share['from_org_id'] !== $fromOrgId) {
+            throw new \InvalidArgumentException('collab.errors.not_event_share_recipient');
+        }
+        // Only targeted shares can be cancelled per-org
+        if ($share['to_org_id'] === null) {
+            throw new \InvalidArgumentException('collab.errors.event_share_is_broadcast');
+        }
+        if ((int)$share['to_org_id'] !== $toOrgId) {
+            throw new \InvalidArgumentException('collab.errors.not_event_share_recipient');
+        }
+
+        $stmt = $pdo->prepare(
+            "UPDATE collab_event_shares SET status = 'cancelled' WHERE id = :id"
+        );
+        $stmt->execute([':id' => $shareId]);
+
+        return ['success' => true];
     }
 
     /**
@@ -1296,6 +1417,7 @@ class CollabService
         }
         return [
             'share'        => $this->formatEventShare($row),
+            'responses'    => $this->getEventShareResponses($shareId),
             'participants' => $this->getEventShareParticipants($shareId),
         ];
     }
@@ -1407,13 +1529,17 @@ class CollabService
     {
         $pdo = $this->collabDb()->getConnection();
 
-        // Only return data for orgs that have accepted the share
+        // Return data for orgs that have accepted the share OR the sender
+        // (from_org_id). The sender does not have a row in
+        // collab_event_responses (only recipients do), but it participates in
+        // the relay — it pushes its own squad structure and the host needs it.
         $sql = 'SELECT s.org_id, s.squads, s.updated_at
                 FROM collab_event_starcomms_members s
-                JOIN collab_event_responses r
+                LEFT JOIN collab_event_shares sh ON sh.id = s.event_share_id
+                LEFT JOIN collab_event_responses r
                   ON r.event_share_id = s.event_share_id AND r.org_id = s.org_id
                 WHERE s.event_share_id = :share_id
-                  AND r.response = :accepted';
+                  AND (r.response = :accepted OR s.org_id = sh.from_org_id)';
         $params = [':share_id' => $shareId, ':accepted' => 'accepted'];
         if ($excludeOrgId !== null) {
             $sql .= ' AND s.org_id <> :exclude';
@@ -1435,6 +1561,69 @@ class CollabService
             ];
         }
         return $out;
+    }
+
+    /**
+     * Push launcher URLs for a partner org (called by the host container).
+     *
+     * The host mints Star Comms URI launch links per partner net and pushes
+     * them here so the partner can fetch and display "Join Star Comms" links.
+     *
+     * @param int   $hostOrgId     The host org pushing (must be the current SC host).
+     * @param int   $partnerOrgId  The partner org receiving the links.
+     * @param array $launchers     [{squad_name, launcher_url, net_name}]
+     */
+    public function pushStarCommsLaunchers(int $shareId, int $hostOrgId, int $partnerOrgId, array $launchers): array
+    {
+        $pdo = $this->collabDb()->getConnection();
+
+        // Verify the pusher is the current Star Comms host for this share
+        $share = $this->getRawEventShare($shareId);
+        if ($share === null) {
+            throw new \InvalidArgumentException('collab.errors.event_share_not_found');
+        }
+        $eventData = json_decode($share['event_data'] ?? '{}', true) ?: [];
+        $currentHost = $eventData['starcomms_host_org_id'] ?? null;
+        if ($currentHost === null || (int)$currentHost !== $hostOrgId) {
+            throw new \InvalidArgumentException('collab.errors.starcomms_not_host');
+        }
+
+        // Upsert launcher_urls for the partner org row
+        $stmt = $pdo->prepare(
+            'INSERT INTO collab_event_starcomms_members
+                (event_share_id, org_id, squads, launcher_urls, updated_at)
+             VALUES (:share_id, :org_id, :squads, :launchers, NOW())
+             ON CONFLICT (event_share_id, org_id) DO UPDATE SET
+                launcher_urls = EXCLUDED.launcher_urls, updated_at = NOW()'
+        );
+        $stmt->execute([
+            ':share_id'  => $shareId,
+            ':org_id'    => $partnerOrgId,
+            ':squads'    => '[]',
+            ':launchers' => json_encode(array_values($launchers)),
+        ]);
+
+        return ['success' => true];
+    }
+
+    /**
+     * Get launcher URLs for a specific org (called by the partner container).
+     *
+     * @return array [{squad_name, launcher_url, net_name}]
+     */
+    public function getStarCommsLaunchers(int $shareId, int $orgId): array
+    {
+        $pdo = $this->collabDb()->getConnection();
+        $stmt = $pdo->prepare(
+            'SELECT launcher_urls FROM collab_event_starcomms_members
+             WHERE event_share_id = :share_id AND org_id = :org_id'
+        );
+        $stmt->execute([':share_id' => $shareId, ':org_id' => $orgId]);
+        $row = $stmt->fetch();
+        if ($row === false) {
+            return [];
+        }
+        return json_decode($row['launcher_urls'] ?? '[]', true) ?: [];
     }
 
     /**
@@ -1546,6 +1735,20 @@ class CollabService
         $stmt->execute([':org_id' => $orgId]);
         $row = $stmt->fetch();
         return $row !== false && (bool)$row['share_starcomms'];
+    }
+
+    /**
+     * Check if an org has share_events enabled in collab_settings.
+     */
+    private function orgSharesEvents(int $orgId): bool
+    {
+        $pdo = $this->collabDb()->getConnection();
+        $stmt = $pdo->prepare(
+            'SELECT share_events FROM collab_settings WHERE org_id = :org_id'
+        );
+        $stmt->execute([':org_id' => $orgId]);
+        $row = $stmt->fetch();
+        return $row !== false && (bool)$row['share_events'];
     }
 
     /**

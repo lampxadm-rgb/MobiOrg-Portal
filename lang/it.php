@@ -432,4 +432,8 @@ return [
     'collab.errors.starcomms_not_eligible' => 'La tua organizzazione non è partecipe di questa condivisione evento.',
     'collab.errors.starcomms_not_host' => 'La tua organizzazione non è l\'host Star Comms corrente.',
     'collab.errors.event_share_not_accepted' => 'La tua organizzazione non ha accettato questa condivisione evento.',
+    'collab.errors.event_share_not_enabled' => 'La condivisione eventi non è attiva per questa organizzazione.',
+    'collab.errors.event_share_already_broadcast' => 'Questo evento è già stato condiviso con tutte le organizzazioni disponibili.',
+    'collab.errors.event_share_has_targeted' => 'Questo evento ha già condivisioni mirate. Annullale prima per fare un broadcast.',
+    'collab.errors.event_share_is_broadcast' => 'Impossibile annullare una condivisione broadcast per singola org. Usa l\'annullamento completo.',
 ];

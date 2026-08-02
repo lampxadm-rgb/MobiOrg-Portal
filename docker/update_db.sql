@@ -55,19 +55,19 @@ DECLARE
         'archive_notifications',
         'archive_system_logs'
     ];
-    current_schema TEXT;
+    tbl_schema TEXT;
 BEGIN
     FOREACH t IN ARRAY tables_to_move LOOP
-        SELECT table_schema INTO current_schema
+        SELECT table_schema INTO tbl_schema
         FROM information_schema.tables
         WHERE table_name = t
           AND table_schema IN ('public', 'archive')
         LIMIT 1;
 
-        IF current_schema = 'public' THEN
+        IF tbl_schema = 'public' THEN
             EXECUTE format('ALTER TABLE public.%I SET SCHEMA archive', t);
             RAISE NOTICE 'Spostata tabella % nello schema archive', t;
-        ELSIF current_schema = 'archive' THEN
+        ELSIF tbl_schema = 'archive' THEN
             RAISE NOTICE 'Tabella % già nello schema archive — skip', t;
         ELSE
             RAISE NOTICE 'Tabella % non trovata — skip', t;
@@ -110,3 +110,23 @@ CREATE INDEX IF NOT EXISTS idx_collab_relay_nets_org   ON collab_relay_nets (par
 --   sudo -u postgres psql -d collab_db -c "ALTER TABLE collab_settings
 --   ADD COLUMN IF NOT EXISTS share_starcomms BOOLEAN NOT NULL DEFAULT false;"
 -- Applied separately via portal/migration/collab_add_share_starcomms.sql.
+
+-- ---------------------------------------------------------------------------
+-- Event sharing: per-category shareable flag.
+-- When false (default), events in this category cannot be shared cross-org.
+-- Admins opt-in categories for sharing via /admin/events.
+-- ---------------------------------------------------------------------------
+ALTER TABLE discord_events_category
+    ADD COLUMN IF NOT EXISTS shareable BOOLEAN NOT NULL DEFAULT false;
+
+-- ---------------------------------------------------------------------------
+-- Star Comms relay launcher URLs: add uri_link_id + launcher_url columns
+-- to collab_relay_nets (host-side local tracking of minted URI launch links).
+-- The host mints a Star Comms launcher link per partner net so partner-org
+-- members can reach the host's shard. NULL = not minted (host lacks URI scopes).
+-- ---------------------------------------------------------------------------
+ALTER TABLE collab_relay_nets ADD COLUMN IF NOT EXISTS uri_link_id  VARCHAR(64);
+ALTER TABLE collab_relay_nets ADD COLUMN IF NOT EXISTS launcher_url TEXT;
+
+COMMENT ON COLUMN collab_relay_nets.uri_link_id IS 'Star Comms URI link id (uri_...) for the launcher, if minted. NULL = not minted or scope missing.';
+COMMENT ON COLUMN collab_relay_nets.launcher_url IS 'Full launcher URL (https://star-comms.org/launch?...) for partner guest access. NULL = not minted.';

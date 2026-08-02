@@ -572,7 +572,8 @@ CREATE TABLE public.discord_events_category (
     allow_join boolean DEFAULT true,
     allow_maybe boolean DEFAULT false,
     allow_decline boolean DEFAULT true,
-    allow_remove boolean DEFAULT true
+    allow_remove boolean DEFAULT true,
+    shareable boolean DEFAULT false NOT NULL
 );
 
 ALTER TABLE public.discord_events_category OWNER TO dscu;

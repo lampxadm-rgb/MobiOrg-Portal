@@ -15,5 +15,8 @@
 # Star Comms net archival — ogni 5 minuti (archivia net degli eventi terminati)
 */5 * * * * www-data /usr/bin/php __HTML_DIR__/cron/starcomms_archive_nets.php >> /var/log/cron/starcomms_archive_nets.log 2>&1
 
+# Collab event sync — ogni 5 minuti (pulla aggiornamenti eventi condivisi dal portal)
+*/5 * * * * www-data /usr/bin/php __HTML_DIR__/cron/collab_sync.php >> /var/log/cron/collab_sync.log 2>&1
+
 # Svuota i log cron vecchi (oltre 7 giorni) — settimanale
 0 3 * * 0 root find /var/log/cron/ -name "*.log" -mtime +7 -delete 2>/dev/null

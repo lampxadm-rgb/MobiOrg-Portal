@@ -351,6 +351,43 @@ class CollabController extends Controller
     }
 
     /**
+     * POST /api/registry/collab/events/{share_id}/cancel-org
+     *
+     * Cancel a single targeted share for a specific recipient org (granular cancel).
+     * Body (JSON): { from_org_id, to_org_id }
+     */
+    public function cancelEventShareForOrg(string $shareId): void
+    {
+        $sid = $this->parseShareId($shareId);
+        $body = $this->readJsonBody();
+        $fromOrgId = (int)($body['from_org_id'] ?? 0);
+        $toOrgId = (int)($body['to_org_id'] ?? 0);
+        if ($fromOrgId <= 0 || $toOrgId <= 0) {
+            $this->jsonResponse(['error' => trans('collab.errors.invalid_org_id')], 400);
+        }
+
+        try {
+            $result = $this->collabService->cancelEventShareForOrg($sid, $fromOrgId, $toOrgId);
+            $this->jsonResponse($result);
+        } catch (\InvalidArgumentException $e) {
+            $this->jsonResponse(['error' => trans($e->getMessage())], 400);
+        }
+    }
+
+    /**
+     * GET /api/registry/collab/events/by-event/{org_id}?original_event_ref=...
+     *
+     * Returns all active shares for a given event (by original_event_ref).
+     */
+    public function getEventSharesForEvent(string $orgId): void
+    {
+        $id = $this->parseOrgId($orgId);
+        $originalEventRef = trim((string)($_GET['original_event_ref'] ?? ''));
+        $shares = $this->collabService->getEventSharesForEvent($id, $originalEventRef);
+        $this->jsonResponse(['shares' => $shares]);
+    }
+
+    /**
      * GET /api/registry/collab/events/incoming/{org_id}?mark_notified=1
      */
     public function listIncomingEventShares(string $orgId): void
@@ -565,6 +602,51 @@ class CollabController extends Controller
 
         $members = $this->collabService->getStarCommsMembers($sid, $excludeOrgId);
         $this->jsonResponse(['members' => $members]);
+    }
+
+    /**
+     * POST /api/registry/collab/events/{share_id}/starcomms-launchers
+     *
+     * Body (JSON): { org_id (host), partner_org_id, launchers: [{squad_name, launcher_url, net_name}] }
+     * The host pushes launcher URLs it minted for a partner org's relay nets.
+     */
+    public function pushStarCommsLaunchers(string $shareId): void
+    {
+        $sid = $this->parseShareId($shareId);
+        $body = $this->readJsonBody();
+        $hostOrgId = (int)($body['org_id'] ?? 0);
+        $partnerOrgId = (int)($body['partner_org_id'] ?? 0);
+        if ($hostOrgId <= 0 || $partnerOrgId <= 0) {
+            $this->jsonResponse(['error' => trans('collab.errors.invalid_org_id')], 400);
+        }
+        $launchers = $body['launchers'] ?? [];
+        if (!is_array($launchers)) {
+            $launchers = [];
+        }
+
+        try {
+            $result = $this->collabService->pushStarCommsLaunchers($sid, $hostOrgId, $partnerOrgId, $launchers);
+            $this->jsonResponse($result);
+        } catch (\InvalidArgumentException $e) {
+            $this->jsonResponse(['error' => trans($e->getMessage())], 400);
+        }
+    }
+
+    /**
+     * GET /api/registry/collab/events/{share_id}/starcomms-launchers?org_id={org_id}
+     *
+     * A partner org fetches the launcher URLs that the host minted for it.
+     */
+    public function getStarCommsLaunchers(string $shareId): void
+    {
+        $sid = $this->parseShareId($shareId);
+        $orgId = isset($_GET['org_id']) ? (int)$_GET['org_id'] : 0;
+        if ($orgId <= 0) {
+            $this->jsonResponse(['error' => trans('collab.errors.invalid_org_id')], 400);
+        }
+
+        $launchers = $this->collabService->getStarCommsLaunchers($sid, $orgId);
+        $this->jsonResponse(['launchers' => $launchers]);
     }
 
     /**

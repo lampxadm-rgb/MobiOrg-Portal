@@ -347,6 +347,16 @@ $dynamicRoutes = [
         \App\Controller\Api\CollabController::class, 'cancelEventShare',
         fn($m) => [$m[1]],
     ],
+    // POST /api/registry/collab/events/{share_id}/cancel-org
+    '#^POST /api/registry/collab/events/(\d+)/cancel-org$#' => [
+        \App\Controller\Api\CollabController::class, 'cancelEventShareForOrg',
+        fn($m) => [$m[1]],
+    ],
+    // GET /api/registry/collab/events/by-event/{org_id}?original_event_ref=...
+    '#^GET /api/registry/collab/events/by-event/(\d+)$#' => [
+        \App\Controller\Api\CollabController::class, 'getEventSharesForEvent',
+        fn($m) => [$m[1]],
+    ],
     // GET /api/registry/collab/events/incoming/{org_id}
     '#^GET /api/registry/collab/events/incoming/(\d+)$#' => [
         \App\Controller\Api\CollabController::class, 'listIncomingEventShares',
@@ -400,6 +410,18 @@ $dynamicRoutes = [
     // GET /api/registry/collab/events/{share_id}/starcomms-members
     '#^GET /api/registry/collab/events/(\d+)/starcomms-members$#' => [
         \App\Controller\Api\CollabController::class, 'getStarCommsMembers',
+        fn($m) => [$m[1]],
+    ],
+    // POST /api/registry/collab/events/{share_id}/starcomms-launchers
+    // Host pushes launcher URLs minted for a partner org.
+    '#^POST /api/registry/collab/events/(\d+)/starcomms-launchers$#' => [
+        \App\Controller\Api\CollabController::class, 'pushStarCommsLaunchers',
+        fn($m) => [$m[1]],
+    ],
+    // GET /api/registry/collab/events/{share_id}/starcomms-launchers?org_id={org_id}
+    // Partner fetches launcher URLs the host minted for it.
+    '#^GET /api/registry/collab/events/(\d+)/starcomms-launchers$#' => [
+        \App\Controller\Api\CollabController::class, 'getStarCommsLaunchers',
         fn($m) => [$m[1]],
     ],
     // POST /api/registry/collab/events/{share_id}/claim-starcomms-host
