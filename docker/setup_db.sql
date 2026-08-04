@@ -412,10 +412,19 @@ CREATE TABLE public.collab_relay_nets (
     partner_org_id integer NOT NULL,
     partner_squad_name text NOT NULL,
     starcomms_net_uid character varying(64),
-    created_at timestamp with time zone DEFAULT now() NOT NULL
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    direct_uri text,
+    uri_link_id character varying(64),
+    launcher_url text
 );
 
 ALTER TABLE public.collab_relay_nets OWNER TO dscu;
+
+COMMENT ON COLUMN public.collab_relay_nets.direct_uri IS 'Direct starcomms:// protocol URI for the launcher (opens desktop client immediately). NULL = not minted; fall back to launcher_url (web launcher page).';
+
+COMMENT ON COLUMN public.collab_relay_nets.uri_link_id IS 'Star Comms URI link id (uri_...) for the launcher, if minted. NULL = not minted or scope missing.';
+
+COMMENT ON COLUMN public.collab_relay_nets.launcher_url IS 'Full launcher URL (https://star-comms.org/launch?...) for partner guest access. NULL = not minted.';
 
 CREATE SEQUENCE public.collab_relay_nets_id_seq
     AS integer

@@ -1568,10 +1568,12 @@ class CollabService
      *
      * The host mints Star Comms URI launch links per partner net and pushes
      * them here so the partner can fetch and display "Join Star Comms" links.
+     * Each launcher entry includes a direct ``starcomms://`` protocol URI
+     * (``direct_uri``) and the web launcher page URL (``launcher_url``).
      *
      * @param int   $hostOrgId     The host org pushing (must be the current SC host).
      * @param int   $partnerOrgId  The partner org receiving the links.
-     * @param array $launchers     [{squad_name, launcher_url, net_name}]
+     * @param array $launchers     [{squad_name, launcher_url, direct_uri, net_name}]
      */
     public function pushStarCommsLaunchers(int $shareId, int $hostOrgId, int $partnerOrgId, array $launchers): array
     {
@@ -1609,7 +1611,7 @@ class CollabService
     /**
      * Get launcher URLs for a specific org (called by the partner container).
      *
-     * @return array [{squad_name, launcher_url, net_name}]
+     * @return array [{squad_name, launcher_url, direct_uri, net_name}]
      */
     public function getStarCommsLaunchers(int $shareId, int $orgId): array
     {

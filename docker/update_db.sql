@@ -127,6 +127,8 @@ ALTER TABLE discord_events_category
 -- ---------------------------------------------------------------------------
 ALTER TABLE collab_relay_nets ADD COLUMN IF NOT EXISTS uri_link_id  VARCHAR(64);
 ALTER TABLE collab_relay_nets ADD COLUMN IF NOT EXISTS launcher_url TEXT;
+ALTER TABLE collab_relay_nets ADD COLUMN IF NOT EXISTS direct_uri TEXT;
 
 COMMENT ON COLUMN collab_relay_nets.uri_link_id IS 'Star Comms URI link id (uri_...) for the launcher, if minted. NULL = not minted or scope missing.';
 COMMENT ON COLUMN collab_relay_nets.launcher_url IS 'Full launcher URL (https://star-comms.org/launch?...) for partner guest access. NULL = not minted.';
+COMMENT ON COLUMN collab_relay_nets.direct_uri IS 'Direct starcomms:// protocol URI (opens desktop client immediately). NULL = not minted; fall back to launcher_url (web launcher page).';
