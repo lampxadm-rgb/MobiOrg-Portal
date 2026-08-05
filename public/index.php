@@ -116,9 +116,9 @@ $container->singleton(\App\Service\BotService::class, function ($c) {
     return new \App\Service\BotService();
 });
 
-// Register UexService (singleton — UEX data sync + propagation)
-$container->singleton(\App\Service\UexService::class, function ($c) {
-    return new \App\Service\UexService();
+// Register ScwService (singleton — Star Citizen wiki data sync + propagation)
+$container->singleton(\App\Service\ScwService::class, function ($c) {
+    return new \App\Service\ScwService();
 });
 
 // Register ImageAdminController (factory — ProvisioningService + OrgService injected)
@@ -248,12 +248,12 @@ $routes = [
     'POST /bot/rebuild'         => [\App\Controller\BotController::class, 'rebuild'],
     'GET /bot/rebuild-status'   => [\App\Controller\BotController::class, 'rebuildStatus'],
 
-    // --- UEX DATA MANAGEMENT (portal admin only) ---
-    'GET /admin/uex'            => [\App\Controller\UexAdminController::class, 'index'],
-    'POST /admin/uex/sync'      => [\App\Controller\UexAdminController::class, 'sync'],
-    'POST /admin/uex/sync-all'  => [\App\Controller\UexAdminController::class, 'syncAll'],
-    'POST /admin/uex/propagate' => [\App\Controller\UexAdminController::class, 'propagate'],
-    'GET /admin/uex/status'     => [\App\Controller\UexAdminController::class, 'status'],
+    // --- SCW (Star Citizen Wiki) DATA MANAGEMENT (portal admin only) ---
+    'GET /admin/scw'            => [\App\Controller\ScwAdminController::class, 'index'],
+    'POST /admin/scw/sync'      => [\App\Controller\ScwAdminController::class, 'sync'],
+    'POST /admin/scw/sync-all'  => [\App\Controller\ScwAdminController::class, 'syncAll'],
+    'POST /admin/scw/propagate' => [\App\Controller\ScwAdminController::class, 'propagate'],
+    'GET /admin/scw/status'     => [\App\Controller\ScwAdminController::class, 'status'],
 
     // --- BASE IMAGE MANAGEMENT (portal admin only) ---
     'GET /admin/image'                => [\App\Controller\ImageAdminController::class, 'index'],

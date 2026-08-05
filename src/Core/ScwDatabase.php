@@ -8,26 +8,29 @@ use PDO;
 use PDOException;
 
 /**
- * UexDatabase — Singleton PDO wrapper for the dedicated uex_db database.
+ * ScwDatabase — Singleton PDO wrapper for the dedicated scw_db database.
  *
- * Reads credentials from environment variables (UEX_DB_HOST, UEX_DB_PORT,
- * UEX_DB_NAME, UEX_DB_USER, UEX_DB_PASSWORD). Falls back to the main DB
- * connection parameters for host/port/user if UEX-specific vars are not set.
+ * Stores Star Citizen universe data sourced from the star-citizen.wiki API
+ * (api.star-citizen.wiki). Replaces the former UexDatabase/uex_db.
+ *
+ * Reads credentials from environment variables (SCW_DB_HOST, SCW_DB_PORT,
+ * SCW_DB_NAME, SCW_DB_USER, SCW_DB_PASSWORD). Falls back to the main DB
+ * connection parameters for host/port/user if SCW-specific vars are not set.
  *
  * All queries must use prepared statements.
  */
-class UexDatabase
+class ScwDatabase
 {
-    private static ?UexDatabase $instance = null;
+    private static ?ScwDatabase $instance = null;
     private PDO $connection;
 
     private function __construct()
     {
-        $host = $_ENV['UEX_DB_HOST'] ?? $_ENV['DB_HOST'] ?? 'localhost';
-        $port = $_ENV['UEX_DB_PORT'] ?? $_ENV['DB_PORT'] ?? '5432';
-        $db   = $_ENV['UEX_DB_NAME'] ?? 'uex_db';
-        $user = $_ENV['UEX_DB_USER'] ?? $_ENV['DB_USER'] ?? 'portal';
-        $pass = $_ENV['UEX_DB_PASSWORD'] ?? $_ENV['DB_PASSWORD'] ?? '';
+        $host = $_ENV['SCW_DB_HOST'] ?? $_ENV['DB_HOST'] ?? 'localhost';
+        $port = $_ENV['SCW_DB_PORT'] ?? $_ENV['DB_PORT'] ?? '5432';
+        $db   = $_ENV['SCW_DB_NAME'] ?? 'scw_db';
+        $user = $_ENV['SCW_DB_USER'] ?? $_ENV['DB_USER'] ?? 'portal';
+        $pass = $_ENV['SCW_DB_PASSWORD'] ?? $_ENV['DB_PASSWORD'] ?? '';
 
         $dsn = "pgsql:host={$host};port={$port};dbname={$db}";
 
@@ -57,7 +60,7 @@ class UexDatabase
         throw new \Exception('Cannot unserialize a singleton.');
     }
 
-    public static function getInstance(): UexDatabase
+    public static function getInstance(): ScwDatabase
     {
         if (self::$instance === null) {
             self::$instance = new self();

@@ -132,3 +132,206 @@ ALTER TABLE collab_relay_nets ADD COLUMN IF NOT EXISTS direct_uri TEXT;
 COMMENT ON COLUMN collab_relay_nets.uri_link_id IS 'Star Comms URI link id (uri_...) for the launcher, if minted. NULL = not minted or scope missing.';
 COMMENT ON COLUMN collab_relay_nets.launcher_url IS 'Full launcher URL (https://star-comms.org/launch?...) for partner guest access. NULL = not minted.';
 COMMENT ON COLUMN collab_relay_nets.direct_uri IS 'Direct starcomms:// protocol URI (opens desktop client immediately). NULL = not minted; fall back to launcher_url (web launcher page).';
+
+-- ---------------------------------------------------------------------------
+-- Star Comms per-event net isolation: tag + per-event leader net UID.
+-- When another event is simultaneously active with the same squad names, the
+-- second event gets a tag (auto-generated from its title, e.g. "OP-STORM") and
+-- its local nets are named "[TAG] SquadName" to avoid collisions. The per-event
+-- leader net UID is set when the permanent leader net is in use by another
+-- active event. Both columns are cleared after archive + safety delay.
+-- ---------------------------------------------------------------------------
+ALTER TABLE discord_events
+    ADD COLUMN IF NOT EXISTS starcomms_event_tag      VARCHAR(64) DEFAULT NULL,
+    ADD COLUMN IF NOT EXISTS starcomms_leader_net_uid VARCHAR(64) DEFAULT NULL;
+
+COMMENT ON COLUMN discord_events.starcomms_event_tag IS 'Auto-generated tag from event title (e.g. "OP-STORM"). When set, local nets are prefixed [TAG] to isolate from other active events. NULL = no conflict, use base names.';
+COMMENT ON COLUMN discord_events.starcomms_leader_net_uid IS 'Per-event leader net UID (e.g. for "[TAG] HEADQR"). NULL = use permanent leader net (system_settings.starcomms_leader_net_uid). Cleared after archive.';
+
+-- ===========================================================================
+-- SCW (Star Citizen Wiki) tables — added for existing containers that were
+-- created before the UEX→SCW migration. In new containers these tables are
+-- created by setup_db.sql; in existing containers they must be added here.
+-- All statements are idempotent (IF NOT EXISTS).
+-- ===========================================================================
+
+CREATE TABLE IF NOT EXISTS public.scw_vehicles (
+    id integer NOT NULL,
+    uuid uuid NOT NULL,
+    name character varying(255) NOT NULL,
+    slug character varying(255),
+    game_name character varying(255),
+    class_name character varying(255),
+    manufacturer_code character varying(16),
+    manufacturer_name character varying(128),
+    chassis_id integer,
+    size_class integer,
+    career character varying(64),
+    role character varying(128),
+    is_spaceship boolean DEFAULT false,
+    is_vehicle boolean DEFAULT false,
+    is_gravlev boolean DEFAULT false,
+    is_power_suit boolean DEFAULT false,
+    cargo_capacity numeric,
+    crew_min integer,
+    crew_max integer,
+    health numeric,
+    shield_hp numeric,
+    speed_scm numeric,
+    speed_max numeric,
+    pledge_price numeric,
+    msrp numeric,
+    pledge_url text,
+    photo_url text,
+    raw_json jsonb,
+    updated_at timestamp with time zone DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS public.scw_items (
+    id integer NOT NULL,
+    uuid uuid NOT NULL,
+    name character varying(255) NOT NULL,
+    slug character varying(255),
+    class_name character varying(255),
+    type character varying(64),
+    sub_type character varying(64),
+    classification character varying(128),
+    classification_label character varying(128),
+    manufacturer_code character varying(16),
+    manufacturer_name character varying(128),
+    size integer,
+    mass numeric,
+    rarity character varying(32),
+    description text,
+    photo_url text,
+    raw_json jsonb,
+    updated_at timestamp with time zone DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS public.scw_commodities (
+    id integer NOT NULL,
+    uuid uuid NOT NULL,
+    name character varying(255) NOT NULL,
+    slug character varying(255),
+    key character varying(128),
+    display_name character varying(255),
+    description text,
+    commodity_groups jsonb,
+    is_mineable boolean DEFAULT false,
+    kind character varying(64),
+    density_g_per_cc numeric,
+    photo_url text,
+    raw_json jsonb,
+    updated_at timestamp with time zone DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS public.scw_locations (
+    id integer NOT NULL,
+    uuid uuid NOT NULL,
+    name character varying(255) NOT NULL,
+    slug character varying(255),
+    type_name character varying(64),
+    parent_name character varying(128),
+    parent_type character varying(64),
+    star_system_name character varying(128),
+    designation character varying(255),
+    description text,
+    photo_url text,
+    raw_json jsonb,
+    updated_at timestamp with time zone DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS public.scw_manufacturers (
+    code character varying(16) NOT NULL,
+    name character varying(128) NOT NULL,
+    uuid uuid,
+    logo_url text
+);
+
+CREATE TABLE IF NOT EXISTS public.scw_vehicle_loaners (
+    vehicle_uuid uuid NOT NULL,
+    loaner_uuid uuid NOT NULL
+);
+
+-- Sequences (idempotent — CREATE SEQUENCE IF NOT EXISTS)
+CREATE SEQUENCE IF NOT EXISTS public.scw_vehicles_id_seq
+    AS integer START WITH 1 INCREMENT BY 1 NO MINVALUE NO MAXVALUE CACHE 1;
+CREATE SEQUENCE IF NOT EXISTS public.scw_items_id_seq
+    AS integer START WITH 1 INCREMENT BY 1 NO MINVALUE NO MAXVALUE CACHE 1;
+CREATE SEQUENCE IF NOT EXISTS public.scw_commodities_id_seq
+    AS integer START WITH 1 INCREMENT BY 1 NO MINVALUE NO MAXVALUE CACHE 1;
+CREATE SEQUENCE IF NOT EXISTS public.scw_locations_id_seq
+    AS integer START WITH 1 INCREMENT BY 1 NO MINVALUE NO MAXVALUE CACHE 1;
+
+-- Link sequences to table columns (idempotent — safe to repeat)
+ALTER TABLE public.scw_vehicles ALTER COLUMN id SET DEFAULT nextval('public.scw_vehicles_id_seq'::regclass);
+ALTER TABLE public.scw_items ALTER COLUMN id SET DEFAULT nextval('public.scw_items_id_seq'::regclass);
+ALTER TABLE public.scw_commodities ALTER COLUMN id SET DEFAULT nextval('public.scw_commodities_id_seq'::regclass);
+ALTER TABLE public.scw_locations ALTER COLUMN id SET DEFAULT nextval('public.scw_locations_id_seq'::regclass);
+
+-- Primary keys (use DO block for idempotency — ADD CONSTRAINT doesn't support IF NOT EXISTS)
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'scw_vehicles_pkey') THEN
+        ALTER TABLE public.scw_vehicles ADD CONSTRAINT scw_vehicles_pkey PRIMARY KEY (id);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'scw_vehicles_uuid_key') THEN
+        ALTER TABLE public.scw_vehicles ADD CONSTRAINT scw_vehicles_uuid_key UNIQUE (uuid);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'scw_items_pkey') THEN
+        ALTER TABLE public.scw_items ADD CONSTRAINT scw_items_pkey PRIMARY KEY (id);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'scw_items_uuid_key') THEN
+        ALTER TABLE public.scw_items ADD CONSTRAINT scw_items_uuid_key UNIQUE (uuid);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'scw_commodities_pkey') THEN
+        ALTER TABLE public.scw_commodities ADD CONSTRAINT scw_commodities_pkey PRIMARY KEY (id);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'scw_commodities_uuid_key') THEN
+        ALTER TABLE public.scw_commodities ADD CONSTRAINT scw_commodities_uuid_key UNIQUE (uuid);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'scw_locations_pkey') THEN
+        ALTER TABLE public.scw_locations ADD CONSTRAINT scw_locations_pkey PRIMARY KEY (id);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'scw_locations_uuid_key') THEN
+        ALTER TABLE public.scw_locations ADD CONSTRAINT scw_locations_uuid_key UNIQUE (uuid);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'scw_manufacturers_pkey') THEN
+        ALTER TABLE public.scw_manufacturers ADD CONSTRAINT scw_manufacturers_pkey PRIMARY KEY (code);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'scw_vehicle_loaners_pkey') THEN
+        ALTER TABLE public.scw_vehicle_loaners ADD CONSTRAINT scw_vehicle_loaners_pkey PRIMARY KEY (vehicle_uuid, loaner_uuid);
+    END IF;
+END $$;
+
+-- Indexes (idempotent)
+CREATE INDEX IF NOT EXISTS scw_items_classification_idx ON public.scw_items USING btree (classification);
+CREATE INDEX IF NOT EXISTS scw_items_name_idx ON public.scw_items USING btree (name);
+CREATE INDEX IF NOT EXISTS scw_items_type_idx ON public.scw_items USING btree (type);
+CREATE INDEX IF NOT EXISTS scw_locations_name_idx ON public.scw_locations USING btree (name);
+CREATE INDEX IF NOT EXISTS scw_locations_type_idx ON public.scw_locations USING btree (type_name);
+
+-- scw_meta — key-value store for SCW sync metadata (version-gated sync)
+CREATE TABLE IF NOT EXISTS public.scw_meta (
+    key         VARCHAR(64) PRIMARY KEY,
+    value       TEXT NOT NULL,
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+INSERT INTO public.scw_meta (key, value)
+VALUES ('last_sync_version', '')
+ON CONFLICT (key) DO NOTHING;
+
+-- FK: users_vehicles.vehicle → scw_vehicles(id)
+-- This FK exists in setup_db.sql but may be missing in pre-SCW containers.
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conname = 'users_vehicles_vehicle_fkey'
+          AND conrelid = 'public.users_vehicles'::regclass
+    ) THEN
+        ALTER TABLE public.users_vehicles
+            ADD CONSTRAINT users_vehicles_vehicle_fkey
+            FOREIGN KEY (vehicle) REFERENCES public.scw_vehicles(id);
+    END IF;
+END $$;

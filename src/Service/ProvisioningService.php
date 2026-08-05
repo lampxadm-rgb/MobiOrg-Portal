@@ -32,7 +32,7 @@ class ProvisioningService
 {
     private ?OrgService $orgService;
     private ?Database $db;
-    private ?UexService $uexService = null;
+    private ?ScwService $scwService = null;
 
     public function __construct(?OrgService $orgService = null, ?Database $db = null)
     {
@@ -124,13 +124,13 @@ class ProvisioningService
         $brandingResult = $this->applyBranding($org['slug']);
         $steps[] = ['step' => 'branding', 'success' => $brandingResult['success'], 'message' => $brandingResult['message']];
 
-        // 6c. Propagate UEX data (best-effort)
-        // Seeds the container's uex_* tables with data from the portal's uex_db.
-        // If the portal uex_db is empty (e.g. cron hasn't run yet), the tables
+        // 6c. Propagate Star Citizen (SCW) data (best-effort)
+        // Seeds the container's scw_* tables with data from the portal's scw_db.
+        // If the portal scw_db is empty (e.g. cron hasn't run yet), the tables
         // stay empty until the daily cron populates them. Does NOT fail
-        // provisioning if UEX propagation fails — matches branding behavior.
-        $uexResult = $this->uexService()->propagateToContainer($org['slug']);
-        $steps[] = ['step' => 'uex', 'success' => $uexResult['success'], 'message' => $uexResult['message']];
+        // provisioning if SCW propagation fails — matches branding behavior.
+        $scwResult = $this->scwService()->propagateToContainer($org['slug']);
+        $steps[] = ['step' => 'scw', 'success' => $scwResult['success'], 'message' => $scwResult['message']];
 
         // 7. Expand TLS certificate
         $certResult = $this->expandCertificate($org['slug']);
@@ -1873,7 +1873,7 @@ BASH;
     /**
      * Copy a file from the portal host into a running container via docker cp.
      *
-     * Uses the proven pattern from UexService: sudo docker cp + docker exec
+     * Uses the proven pattern from ScwService: sudo docker cp + docker exec
      * chown/chmod. The web user already has passwordless sudo docker access.
      *
      * @param string $slug       Org slug (container name = dsc-{slug})
@@ -1964,11 +1964,11 @@ BASH;
     }
 
     /**
-     * Lazy-load the UexService (avoids UEX DB dependency in tests).
+     * Lazy-load the ScwService (avoids SCW DB dependency in tests).
      */
-    private function uexService(): UexService
+    private function scwService(): ScwService
     {
-        return $this->uexService ??= new UexService();
+        return $this->scwService ??= new ScwService();
     }
 
     private function db(): Database

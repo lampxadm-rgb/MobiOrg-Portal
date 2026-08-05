@@ -559,7 +559,9 @@ CREATE TABLE public.discord_events (
     operation_id integer,
     collab_share_id integer,
     is_shared_copy smallint DEFAULT 0 NOT NULL,
-    collab_last_sync timestamp with time zone
+    collab_last_sync timestamp with time zone,
+    starcomms_event_tag character varying(64) DEFAULT NULL::character varying,
+    starcomms_leader_net_uid character varying(64) DEFAULT NULL::character varying
 );
 
 ALTER TABLE public.discord_events OWNER TO dscu;
@@ -756,6 +758,164 @@ ALTER SEQUENCE public.role_configurations_id_seq OWNER TO dscu;
 
 ALTER SEQUENCE public.role_configurations_id_seq OWNED BY public.role_configurations.id;
 
+CREATE TABLE public.scw_commodities (
+    id integer NOT NULL,
+    uuid uuid NOT NULL,
+    name character varying(255) NOT NULL,
+    slug character varying(255),
+    key character varying(128),
+    display_name character varying(255),
+    description text,
+    commodity_groups jsonb,
+    is_mineable boolean DEFAULT false,
+    kind character varying(64),
+    density_g_per_cc numeric,
+    photo_url text,
+    raw_json jsonb,
+    updated_at timestamp with time zone DEFAULT now()
+);
+
+ALTER TABLE public.scw_commodities OWNER TO postgres;
+
+CREATE SEQUENCE public.scw_commodities_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+ALTER SEQUENCE public.scw_commodities_id_seq OWNER TO postgres;
+
+ALTER SEQUENCE public.scw_commodities_id_seq OWNED BY public.scw_commodities.id;
+
+CREATE TABLE public.scw_items (
+    id integer NOT NULL,
+    uuid uuid NOT NULL,
+    name character varying(255) NOT NULL,
+    slug character varying(255),
+    class_name character varying(255),
+    type character varying(64),
+    sub_type character varying(64),
+    classification character varying(128),
+    classification_label character varying(128),
+    manufacturer_code character varying(16),
+    manufacturer_name character varying(128),
+    size integer,
+    mass numeric,
+    rarity character varying(32),
+    description text,
+    photo_url text,
+    raw_json jsonb,
+    updated_at timestamp with time zone DEFAULT now()
+);
+
+ALTER TABLE public.scw_items OWNER TO postgres;
+
+CREATE SEQUENCE public.scw_items_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+ALTER SEQUENCE public.scw_items_id_seq OWNER TO postgres;
+
+ALTER SEQUENCE public.scw_items_id_seq OWNED BY public.scw_items.id;
+
+CREATE TABLE public.scw_locations (
+    id integer NOT NULL,
+    uuid uuid NOT NULL,
+    name character varying(255) NOT NULL,
+    slug character varying(255),
+    type_name character varying(64),
+    parent_name character varying(128),
+    parent_type character varying(64),
+    star_system_name character varying(128),
+    designation character varying(255),
+    description text,
+    photo_url text,
+    raw_json jsonb,
+    updated_at timestamp with time zone DEFAULT now()
+);
+
+ALTER TABLE public.scw_locations OWNER TO postgres;
+
+CREATE SEQUENCE public.scw_locations_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+ALTER SEQUENCE public.scw_locations_id_seq OWNER TO postgres;
+
+ALTER SEQUENCE public.scw_locations_id_seq OWNED BY public.scw_locations.id;
+
+CREATE TABLE public.scw_manufacturers (
+    code character varying(16) NOT NULL,
+    name character varying(128) NOT NULL,
+    uuid uuid,
+    logo_url text
+);
+
+ALTER TABLE public.scw_manufacturers OWNER TO postgres;
+
+CREATE TABLE public.scw_vehicle_loaners (
+    vehicle_uuid uuid NOT NULL,
+    loaner_uuid uuid NOT NULL
+);
+
+ALTER TABLE public.scw_vehicle_loaners OWNER TO postgres;
+
+CREATE TABLE public.scw_vehicles (
+    id integer NOT NULL,
+    uuid uuid NOT NULL,
+    name character varying(255) NOT NULL,
+    slug character varying(255),
+    game_name character varying(255),
+    class_name character varying(255),
+    manufacturer_code character varying(16),
+    manufacturer_name character varying(128),
+    chassis_id integer,
+    size_class integer,
+    career character varying(64),
+    role character varying(128),
+    is_spaceship boolean DEFAULT false,
+    is_vehicle boolean DEFAULT false,
+    is_gravlev boolean DEFAULT false,
+    is_power_suit boolean DEFAULT false,
+    cargo_capacity numeric,
+    crew_min integer,
+    crew_max integer,
+    health numeric,
+    shield_hp numeric,
+    speed_scm numeric,
+    speed_max numeric,
+    pledge_price numeric,
+    msrp numeric,
+    pledge_url text,
+    photo_url text,
+    raw_json jsonb,
+    updated_at timestamp with time zone DEFAULT now()
+);
+
+ALTER TABLE public.scw_vehicles OWNER TO postgres;
+
+CREATE SEQUENCE public.scw_vehicles_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+ALTER SEQUENCE public.scw_vehicles_id_seq OWNER TO postgres;
+
+ALTER SEQUENCE public.scw_vehicles_id_seq OWNED BY public.scw_vehicles.id;
+
 CREATE TABLE public.system_logs (
     id integer NOT NULL,
     level character varying(20) NOT NULL,
@@ -808,421 +968,6 @@ CREATE SEQUENCE public.trade_prices_id_seq
 ALTER SEQUENCE public.trade_prices_id_seq OWNER TO dscu;
 
 ALTER SEQUENCE public.trade_prices_id_seq OWNED BY public.trade_prices.id;
-
-CREATE TABLE public.uex_cities (
-    id integer NOT NULL,
-    id_star_system integer,
-    id_planet integer,
-    id_orbit integer,
-    id_moon integer,
-    id_city integer,
-    id_faction integer,
-    id_jurisdiction integer,
-    name character varying(128),
-    nickname character varying(32),
-    is_available boolean,
-    is_available_live boolean,
-    is_visible boolean,
-    is_default boolean,
-    is_monitored boolean,
-    is_armistice boolean,
-    is_landable boolean,
-    is_decommissioned boolean,
-    is_lagrange boolean,
-    is_jump_point boolean,
-    has_quantum_marker boolean,
-    has_trade_terminal boolean,
-    has_habitation boolean,
-    has_refinery boolean,
-    has_cargo_center boolean,
-    has_clinic boolean,
-    has_food boolean,
-    has_shops boolean,
-    has_refuel boolean,
-    has_repair boolean,
-    has_gravity boolean,
-    has_loading_dock boolean,
-    has_docking_port boolean,
-    has_freight_elevator boolean,
-    pad_types character varying(64),
-    date_added bigint,
-    date_modified bigint,
-    star_system_name character varying(64),
-    planet_name character varying(64),
-    orbit_name character varying(64),
-    moon_name character varying(64),
-    city_name character varying(64),
-    faction_name character varying(64),
-    jurisdiction_name character varying(64)
-);
-
-ALTER TABLE public.uex_cities OWNER TO dscu;
-
-CREATE TABLE public.uex_commodities (
-    id integer NOT NULL,
-    id_parent integer,
-    name character varying(255) NOT NULL,
-    code character varying(50) NOT NULL,
-    slug character varying(255),
-    kind character varying(50),
-    weight_scu numeric(10,3),
-    price_buy numeric(15,2) DEFAULT 0.00,
-    price_sell numeric(15,2) DEFAULT 0.00,
-    is_available boolean DEFAULT false,
-    is_available_live boolean DEFAULT false,
-    is_visible boolean DEFAULT false,
-    is_extractable boolean DEFAULT false,
-    is_mineral boolean DEFAULT false,
-    is_raw boolean DEFAULT false,
-    is_pure boolean DEFAULT false,
-    is_refined boolean DEFAULT false,
-    is_refinable boolean DEFAULT false,
-    is_harvestable boolean DEFAULT false,
-    is_buyable boolean DEFAULT false,
-    is_sellable boolean DEFAULT false,
-    is_temporary boolean DEFAULT false,
-    is_illegal boolean DEFAULT false,
-    is_volatile_qt boolean DEFAULT false,
-    is_volatile_time boolean DEFAULT false,
-    is_inert boolean DEFAULT false,
-    is_explosive boolean DEFAULT false,
-    is_fuel boolean DEFAULT false,
-    is_buggy boolean DEFAULT false,
-    wiki character varying(255),
-    date_added bigint,
-    date_modified bigint,
-    updated_at timestamp without time zone DEFAULT CURRENT_TIMESTAMP
-);
-
-ALTER TABLE public.uex_commodities OWNER TO dscu;
-
-CREATE TABLE public.uex_factions (
-    id integer NOT NULL,
-    ids_star_systems text,
-    ids_factions_friendly text,
-    ids_factions_hostile text,
-    name character varying(128) NOT NULL,
-    wiki character varying(255),
-    is_piracy boolean DEFAULT false,
-    is_bounty_hunting boolean DEFAULT false,
-    date_added bigint,
-    date_modified bigint
-);
-
-ALTER TABLE public.uex_factions OWNER TO dscu;
-
-CREATE TABLE public.uex_items (
-    id integer NOT NULL,
-    id_parent integer,
-    id_category integer,
-    id_company integer,
-    id_vehicle integer,
-    name character varying(255) NOT NULL,
-    section character varying(100),
-    category character varying(100),
-    company_name character varying(100),
-    vehicle_name character varying(100),
-    slug character varying(255),
-    size character varying(50),
-    uuid character(36),
-    color character varying(50),
-    color2 character varying(50),
-    url_store character varying(255),
-    is_exclusive_pledge boolean DEFAULT false,
-    is_exclusive_subscriber boolean DEFAULT false,
-    is_exclusive_concierge boolean DEFAULT false,
-    is_commodity boolean DEFAULT false,
-    is_harvestable boolean DEFAULT false,
-    notification text,
-    game_version character varying(20),
-    date_added timestamp without time zone,
-    date_modified timestamp without time zone,
-    note text,
-    price bigint,
-    points double precision
-);
-
-ALTER TABLE public.uex_items OWNER TO dscu;
-
-CREATE TABLE public.uex_items_category (
-    id integer NOT NULL,
-    type character varying(50),
-    section character varying(100),
-    name character varying(100),
-    is_game_related boolean DEFAULT false,
-    is_mining boolean DEFAULT false,
-    date_added timestamp without time zone,
-    date_modified timestamp without time zone,
-    allow_donation boolean DEFAULT false
-);
-
-ALTER TABLE public.uex_items_category OWNER TO dscu;
-
-CREATE TABLE public.uex_jurisdictions (
-    id integer NOT NULL,
-    id_faction text,
-    name character varying(128) NOT NULL,
-    nickname character varying(64),
-    is_available boolean DEFAULT false,
-    is_available_live boolean DEFAULT false,
-    is_visible boolean DEFAULT false,
-    is_default boolean DEFAULT false,
-    wiki character varying(255),
-    date_added bigint,
-    date_modified bigint,
-    faction_name character varying(128)
-);
-
-ALTER TABLE public.uex_jurisdictions OWNER TO dscu;
-
-CREATE TABLE public.uex_moons (
-    id integer NOT NULL,
-    id_star_system integer,
-    id_planet integer,
-    id_orbit integer,
-    id_faction integer,
-    id_jurisdiction integer,
-    name character varying(128) NOT NULL,
-    name_origin character varying(128),
-    code character varying(16),
-    is_available boolean DEFAULT false,
-    is_available_live boolean DEFAULT false,
-    is_visible boolean DEFAULT false,
-    is_default boolean DEFAULT false,
-    date_added bigint,
-    date_modified bigint,
-    star_system_name character varying(128),
-    planet_name character varying(128),
-    orbit_name character varying(128),
-    faction_name character varying(128),
-    jurisdiction_name character varying(128)
-);
-
-ALTER TABLE public.uex_moons OWNER TO dscu;
-
-CREATE TABLE public.uex_orbits (
-    id integer NOT NULL,
-    id_star_system integer,
-    id_faction integer,
-    id_jurisdiction integer,
-    name character varying(128) NOT NULL,
-    name_origin character varying(128),
-    code character varying(10),
-    is_available boolean DEFAULT false,
-    is_available_live boolean DEFAULT false,
-    is_visible boolean DEFAULT false,
-    is_default boolean DEFAULT false,
-    is_lagrange boolean DEFAULT false,
-    is_man_made boolean DEFAULT false,
-    is_asteroid boolean DEFAULT false,
-    is_planet boolean DEFAULT false,
-    is_star boolean DEFAULT false,
-    is_jump_point boolean DEFAULT false,
-    date_added bigint,
-    date_modified bigint,
-    star_system_name character varying(128),
-    faction_name character varying(128),
-    jurisdiction_name character varying(128)
-);
-
-ALTER TABLE public.uex_orbits OWNER TO dscu;
-
-CREATE TABLE public.uex_outposts (
-    id integer NOT NULL,
-    id_star_system integer,
-    id_planet integer,
-    id_orbit integer,
-    id_moon integer,
-    id_faction integer,
-    id_jurisdiction integer,
-    name character varying(128) NOT NULL,
-    nickname character varying(64),
-    is_available boolean DEFAULT false,
-    is_available_live boolean DEFAULT false,
-    is_visible boolean DEFAULT false,
-    is_default boolean DEFAULT false,
-    is_monitored boolean DEFAULT false,
-    is_armistice boolean DEFAULT false,
-    is_landable boolean DEFAULT false,
-    is_decommissioned boolean DEFAULT false,
-    has_quantum_marker boolean DEFAULT false,
-    has_trade_terminal boolean DEFAULT false,
-    has_habitation boolean DEFAULT false,
-    has_refinery boolean DEFAULT false,
-    has_cargo_center boolean DEFAULT false,
-    has_clinic boolean DEFAULT false,
-    has_food boolean DEFAULT false,
-    has_shops boolean DEFAULT false,
-    has_refuel boolean DEFAULT false,
-    has_repair boolean DEFAULT false,
-    has_gravity boolean DEFAULT false,
-    has_loading_dock boolean DEFAULT false,
-    has_docking_port boolean DEFAULT false,
-    has_freight_elevator boolean DEFAULT false,
-    pad_types character varying(64),
-    date_added bigint,
-    date_modified bigint,
-    star_system_name character varying(128),
-    planet_name character varying(128),
-    orbit_name character varying(128),
-    moon_name character varying(128),
-    faction_name character varying(128),
-    jurisdiction_name character varying(128)
-);
-
-ALTER TABLE public.uex_outposts OWNER TO dscu;
-
-CREATE TABLE public.uex_planets (
-    id integer NOT NULL,
-    id_star_system integer,
-    id_faction integer,
-    id_jurisdiction integer,
-    name character varying(128) NOT NULL,
-    name_origin character varying(128),
-    code character varying(16),
-    is_available boolean DEFAULT false,
-    is_available_live boolean DEFAULT false,
-    is_visible boolean DEFAULT false,
-    is_default boolean DEFAULT false,
-    is_lagrange boolean DEFAULT false,
-    date_added bigint,
-    date_modified bigint,
-    star_system_name character varying(128),
-    faction_name character varying(128),
-    jurisdiction_name character varying(128)
-);
-
-ALTER TABLE public.uex_planets OWNER TO dscu;
-
-CREATE TABLE public.uex_space_stations (
-    id integer NOT NULL,
-    id_star_system integer,
-    id_planet integer,
-    id_orbit integer,
-    id_moon integer,
-    id_faction integer,
-    id_jurisdiction integer,
-    name character varying(128),
-    code character varying(16),
-    is_available boolean,
-    is_available_live boolean,
-    is_visible boolean,
-    is_default boolean,
-    is_monitored boolean,
-    is_armistice boolean,
-    is_landable boolean,
-    is_decommissioned boolean,
-    has_quantum_marker boolean,
-    has_trade_terminal boolean,
-    has_habitation boolean,
-    has_refinery boolean,
-    has_cargo_center boolean,
-    has_clinic boolean,
-    has_food boolean,
-    has_shops boolean,
-    has_refuel boolean,
-    has_repair boolean,
-    has_gravity boolean,
-    has_loading_dock boolean,
-    has_docking_port boolean,
-    has_freight_elevator boolean,
-    pad_types character varying(64),
-    wiki character varying(255),
-    date_added bigint,
-    date_modified bigint,
-    star_system_name character varying(64),
-    planet_name character varying(64),
-    orbit_name character varying(64),
-    moon_name character varying(64),
-    faction_name character varying(64),
-    jurisdiction_name character varying(64)
-);
-
-ALTER TABLE public.uex_space_stations OWNER TO dscu;
-
-CREATE TABLE public.uex_star_systems (
-    id integer NOT NULL,
-    id_faction integer,
-    id_jurisdiction integer,
-    name character varying(128) NOT NULL,
-    code character varying(16),
-    is_available boolean DEFAULT false,
-    is_available_live boolean DEFAULT false,
-    is_visible boolean DEFAULT false,
-    is_default boolean DEFAULT false,
-    wiki character varying(255),
-    date_added bigint,
-    date_modified bigint,
-    faction_name character varying(128),
-    jurisdiction_name character varying(128)
-);
-
-ALTER TABLE public.uex_star_systems OWNER TO dscu;
-
-CREATE TABLE public.uex_vehicles (
-    id integer NOT NULL,
-    id_company integer,
-    id_parent integer,
-    ids_vehicles_loaners text,
-    name character varying(255),
-    name_full character varying(255),
-    slug character varying(255),
-    uuid character varying(64),
-    scu double precision DEFAULT 0,
-    crew character varying(50),
-    mass double precision DEFAULT 0,
-    width double precision DEFAULT 0,
-    height double precision DEFAULT 0,
-    length double precision DEFAULT 0,
-    fuel_quantum double precision DEFAULT 0,
-    fuel_hydrogen double precision DEFAULT 0,
-    container_sizes character varying(255),
-    is_addon boolean DEFAULT false,
-    is_boarding boolean DEFAULT false,
-    is_bomber boolean DEFAULT false,
-    is_cargo boolean DEFAULT false,
-    is_carrier boolean DEFAULT false,
-    is_civilian boolean DEFAULT false,
-    is_concept boolean DEFAULT false,
-    is_construction boolean DEFAULT false,
-    is_datarunner boolean DEFAULT false,
-    is_docking boolean DEFAULT false,
-    is_emp boolean DEFAULT false,
-    is_exploration boolean DEFAULT false,
-    is_ground_vehicle boolean DEFAULT false,
-    is_hangar boolean DEFAULT false,
-    is_industrial boolean DEFAULT false,
-    is_interdiction boolean DEFAULT false,
-    is_loading_dock boolean DEFAULT false,
-    is_medical boolean DEFAULT false,
-    is_military boolean DEFAULT false,
-    is_mining boolean DEFAULT false,
-    is_passenger boolean DEFAULT false,
-    is_qed boolean DEFAULT false,
-    is_racing boolean DEFAULT false,
-    is_refinery boolean DEFAULT false,
-    is_refuel boolean DEFAULT false,
-    is_repair boolean DEFAULT false,
-    is_research boolean DEFAULT false,
-    is_salvage boolean DEFAULT false,
-    is_scanning boolean DEFAULT false,
-    is_science boolean DEFAULT false,
-    is_showdown_winner boolean DEFAULT false,
-    is_spaceship boolean DEFAULT false,
-    is_starter boolean DEFAULT false,
-    is_stealth boolean DEFAULT false,
-    is_tractor_beam boolean DEFAULT false,
-    is_quantum_capable boolean DEFAULT false,
-    photo bytea,
-    pad_type character varying(50),
-    game_version character varying(50),
-    date_added bigint,
-    date_modified bigint,
-    company_name character varying(255),
-    url_photo character varying(255)
-);
-
-ALTER TABLE public.uex_vehicles OWNER TO dscu;
 
 CREATE TABLE public.units_loadouts (
     loadout_id integer NOT NULL,
@@ -1367,6 +1112,14 @@ ALTER TABLE ONLY public.push_subscriptions ALTER COLUMN id SET DEFAULT nextval('
 
 ALTER TABLE ONLY public.role_configurations ALTER COLUMN id SET DEFAULT nextval('public.role_configurations_id_seq'::regclass);
 
+ALTER TABLE ONLY public.scw_commodities ALTER COLUMN id SET DEFAULT nextval('public.scw_commodities_id_seq'::regclass);
+
+ALTER TABLE ONLY public.scw_items ALTER COLUMN id SET DEFAULT nextval('public.scw_items_id_seq'::regclass);
+
+ALTER TABLE ONLY public.scw_locations ALTER COLUMN id SET DEFAULT nextval('public.scw_locations_id_seq'::regclass);
+
+ALTER TABLE ONLY public.scw_vehicles ALTER COLUMN id SET DEFAULT nextval('public.scw_vehicles_id_seq'::regclass);
+
 ALTER TABLE ONLY public.system_logs ALTER COLUMN id SET DEFAULT nextval('public.system_logs_id_seq'::regclass);
 
 ALTER TABLE ONLY public.trade_prices ALTER COLUMN id SET DEFAULT nextval('public.trade_prices_id_seq'::regclass);
@@ -1397,17 +1150,11 @@ ALTER TABLE ONLY public.assets
 ALTER TABLE ONLY public.bank_transactions
     ADD CONSTRAINT bank_transactions_pkey PRIMARY KEY (id);
 
-ALTER TABLE ONLY public.uex_cities
-    ADD CONSTRAINT cities_pkey PRIMARY KEY (id);
-
 ALTER TABLE ONLY public.collab_relay_nets
     ADD CONSTRAINT collab_relay_nets_pkey PRIMARY KEY (id);
 
 ALTER TABLE ONLY public.collab_relay_nets
     ADD CONSTRAINT collab_relay_nets_unique UNIQUE (event_id, partner_org_id, partner_squad_name);
-
-ALTER TABLE ONLY public.uex_commodities
-    ADD CONSTRAINT commodities_pkey PRIMARY KEY (id);
 
 ALTER TABLE ONLY public.discord_event_assignments
     ADD CONSTRAINT discord_event_assignments_event_id_user_id_key UNIQUE (event_id, user_id);
@@ -1436,12 +1183,6 @@ ALTER TABLE ONLY public.discord_events_category
 ALTER TABLE ONLY public.discord_events
     ADD CONSTRAINT discord_events_pkey PRIMARY KEY (id);
 
-ALTER TABLE ONLY public.uex_items_category
-    ADD CONSTRAINT items_category_pkey PRIMARY KEY (id);
-
-ALTER TABLE ONLY public.uex_items
-    ADD CONSTRAINT items_pkey PRIMARY KEY (id);
-
 ALTER TABLE ONLY public.loadouts_fps
     ADD CONSTRAINT loadouts_fps_pkey PRIMARY KEY (id);
 
@@ -1466,8 +1207,35 @@ ALTER TABLE ONLY public.role_configurations
 ALTER TABLE ONLY public.role_configurations
     ADD CONSTRAINT role_configurations_pkey PRIMARY KEY (id);
 
-ALTER TABLE ONLY public.uex_space_stations
-    ADD CONSTRAINT space_stations_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY public.scw_commodities
+    ADD CONSTRAINT scw_commodities_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.scw_commodities
+    ADD CONSTRAINT scw_commodities_uuid_key UNIQUE (uuid);
+
+ALTER TABLE ONLY public.scw_items
+    ADD CONSTRAINT scw_items_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.scw_items
+    ADD CONSTRAINT scw_items_uuid_key UNIQUE (uuid);
+
+ALTER TABLE ONLY public.scw_locations
+    ADD CONSTRAINT scw_locations_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.scw_locations
+    ADD CONSTRAINT scw_locations_uuid_key UNIQUE (uuid);
+
+ALTER TABLE ONLY public.scw_manufacturers
+    ADD CONSTRAINT scw_manufacturers_pkey PRIMARY KEY (code);
+
+ALTER TABLE ONLY public.scw_vehicle_loaners
+    ADD CONSTRAINT scw_vehicle_loaners_pkey PRIMARY KEY (vehicle_uuid, loaner_uuid);
+
+ALTER TABLE ONLY public.scw_vehicles
+    ADD CONSTRAINT scw_vehicles_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.scw_vehicles
+    ADD CONSTRAINT scw_vehicles_uuid_key UNIQUE (uuid);
 
 ALTER TABLE ONLY public.system_logs
     ADD CONSTRAINT system_logs_pkey PRIMARY KEY (id);
@@ -1480,27 +1248,6 @@ ALTER TABLE ONLY public.trade_prices
 
 ALTER TABLE ONLY public.trade_prices
     ADD CONSTRAINT trade_prices_type_reference_id_key UNIQUE (type, reference_id);
-
-ALTER TABLE ONLY public.uex_factions
-    ADD CONSTRAINT uex_factions_pkey PRIMARY KEY (id);
-
-ALTER TABLE ONLY public.uex_jurisdictions
-    ADD CONSTRAINT uex_jurisdictions_pkey PRIMARY KEY (id);
-
-ALTER TABLE ONLY public.uex_moons
-    ADD CONSTRAINT uex_moons_pkey PRIMARY KEY (id);
-
-ALTER TABLE ONLY public.uex_orbits
-    ADD CONSTRAINT uex_orbits_pkey PRIMARY KEY (id);
-
-ALTER TABLE ONLY public.uex_outposts
-    ADD CONSTRAINT uex_outposts_pkey PRIMARY KEY (id);
-
-ALTER TABLE ONLY public.uex_planets
-    ADD CONSTRAINT uex_planets_pkey PRIMARY KEY (id);
-
-ALTER TABLE ONLY public.uex_star_systems
-    ADD CONSTRAINT uex_star_systems_pkey PRIMARY KEY (id);
 
 ALTER TABLE ONLY public.units_loadouts
     ADD CONSTRAINT units_loadouts_pkey PRIMARY KEY (loadout_id, role_id);
@@ -1522,9 +1269,6 @@ ALTER TABLE ONLY public.users
 
 ALTER TABLE ONLY public.users_vehicles
     ADD CONSTRAINT users_vehicles_pkey PRIMARY KEY (id);
-
-ALTER TABLE ONLY public.uex_vehicles
-    ADD CONSTRAINT vehicles_pkey PRIMARY KEY (id);
 
 CREATE INDEX idx_archive_asset_logs_backup ON archive.archive_asset_logs USING btree (backup_id);
 
@@ -1602,7 +1346,15 @@ CREATE INDEX idx_user_credits_user_status ON public.user_credits USING btree (us
 
 CREATE INDEX idx_users_discord_id ON public.users USING btree (discord_id);
 
-CREATE INDEX items_name_idx ON public.uex_items USING btree (name);
+CREATE INDEX scw_items_classification_idx ON public.scw_items USING btree (classification);
+
+CREATE INDEX scw_items_name_idx ON public.scw_items USING btree (name);
+
+CREATE INDEX scw_items_type_idx ON public.scw_items USING btree (type);
+
+CREATE INDEX scw_locations_name_idx ON public.scw_locations USING btree (name);
+
+CREATE INDEX scw_locations_type_idx ON public.scw_locations USING btree (type_name);
 
 CREATE TRIGGER trg_asset_logs_updated_at BEFORE UPDATE ON public.asset_logs FOR EACH ROW EXECUTE FUNCTION public.update_asset_log_timestamp();
 
@@ -1728,5 +1480,5 @@ ALTER TABLE ONLY public.users_vehicles
     ADD CONSTRAINT users_vehicles_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON UPDATE CASCADE ON DELETE CASCADE;
 
 ALTER TABLE ONLY public.users_vehicles
-    ADD CONSTRAINT users_vehicles_vehicle_fkey FOREIGN KEY (vehicle) REFERENCES public.uex_vehicles(id) ON UPDATE CASCADE ON DELETE CASCADE;
+    ADD CONSTRAINT users_vehicles_vehicle_fkey FOREIGN KEY (vehicle) REFERENCES public.scw_vehicles(id);
 

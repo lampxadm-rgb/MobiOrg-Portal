@@ -150,9 +150,9 @@ $currentLocale = \App\Core\Translator::getLocale();
                                 </a>
                             </li>
                             <li class="nav-item">
-                                <a class="nav-link" href="/admin/uex">
+                                <a class="nav-link" href="/admin/scw">
                                     <i class="bi bi-cloud-arrow-down"></i>
-                                    <?= htmlspecialchars(trans('admin_uex.title')) ?>
+                                    <?= htmlspecialchars(trans('admin_scw.title')) ?>
                                 </a>
                             </li>
                             <li class="nav-item">
