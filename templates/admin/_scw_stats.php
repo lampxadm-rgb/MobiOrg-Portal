@@ -18,6 +18,8 @@
     <?php endif; ?>
     <?php foreach ([
         'vehicles' => trans('admin_scw.vehicles'),
+        'shipmatrix' => trans('admin_scw.shipmatrix'),
+        'concept' => trans('admin_scw.concept'),
         'items' => trans('admin_scw.items'),
         'commodities' => trans('admin_scw.commodities'),
         'locations' => trans('admin_scw.locations'),

@@ -45,6 +45,11 @@ class ScwService
             'path'  => '/vehicles',
             'paginate' => true,
         ],
+        'ship_matrix_vehicles' => [
+            'table' => 'scw_shipmatrix_vehicles',
+            'path'  => '/shipmatrix/vehicles',
+            'paginate' => true,
+        ],
         'items' => [
             'table' => 'scw_items',
             'path'  => '/items',
@@ -75,11 +80,13 @@ class ScwService
     {
         return [
             'vehicles'    => $this->scwDb->query("SELECT COUNT(*) FROM scw_vehicles")->fetchColumn(),
+            'shipmatrix'  => $this->scwDb->query("SELECT COUNT(*) FROM scw_shipmatrix_vehicles")->fetchColumn(),
             'items'       => $this->scwDb->query("SELECT COUNT(*) FROM scw_items")->fetchColumn(),
             'commodities' => $this->scwDb->query("SELECT COUNT(*) FROM scw_commodities")->fetchColumn(),
             'locations'   => $this->scwDb->query("SELECT COUNT(*) FROM scw_locations")->fetchColumn(),
             'manufacturers' => $this->scwDb->query("SELECT COUNT(*) FROM scw_manufacturers")->fetchColumn(),
             'loaners'     => $this->scwDb->query("SELECT COUNT(*) FROM scw_vehicles WHERE jsonb_array_length(COALESCE(raw_json->'loaner', '[]'::jsonb)) > 0")->fetchColumn(),
+            'concept'     => $this->scwDb->query("SELECT COUNT(*) FROM scw_vehicles WHERE uuid IS NULL")->fetchColumn(),
         ];
     }
 
@@ -129,7 +136,134 @@ class ScwService
             $imported = $this->fetchAndUpsert($url, $config['table'], $endpointKey)['imported'];
         }
 
+        // After syncing vehicles, clean up any duplicate rows that may have
+        // been created by earlier syncs (before the name-based dedup was added).
+        if ($endpointKey === 'vehicles') {
+            $this->dedupVehiclesByName();
+        }
+
         return ['imported' => $imported, 'message' => sprintf(trans('admin_scw.import_success'), $imported)];
+    }
+
+    /**
+     * Sync amenities for landable locations by fetching individual detail pages.
+     *
+     * The list endpoint (/api/locations) returns amenities: [] for all locations.
+     * Amenities are only available on the detail endpoint (/api/locations/{slug}).
+     * This method fetches detail pages only for landable locations (LandingZone,
+     * Manmade, Outpost) — typically ~50 out of ~1968 total, so it's fast.
+     *
+     * @return array{updated: int, message: string}
+     */
+    public function syncLocationAmenities(): array
+    {
+        // Get landable locations that need amenities.
+        // Only LandingZone (cities), Manmade, and Manmade_VisibleOnInteraction (stations)
+        // have meaningful amenities like Hangars, Landing Pads, Commodity Trading.
+        // Outposts (942+) rarely have these and fetching all individually would take too long.
+        $stmt = $this->scwDb->query(
+            "SELECT uuid, slug FROM scw_locations
+             WHERE type_name IN ('LandingZone', 'Manmade', 'Manmade_VisibleOnInteraction')
+             ORDER BY name"
+        );
+        $locations = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+        $updated = 0;
+        foreach ($locations as $loc) {
+            $slug = $loc['slug'];
+            if (!$slug) {
+                continue;
+            }
+
+            $url = self::API_BASE . '/locations/' . urlencode($slug);
+            $json = $this->httpGet($url);
+            $data = json_decode($json, true);
+            $item = $data['data'] ?? null;
+            if (!$item) {
+                continue;
+            }
+
+            $amenities = $item['amenities'] ?? [];
+            $amenityNames = json_encode(
+                array_map(static fn($a) => $a['name'] ?? '', $amenities),
+                JSON_UNESCAPED_UNICODE
+            );
+            $radarContactType = $item['radar_contact_type']['name'] ?? null;
+            $classification = $item['type']['classification'] ?? null;
+
+            $updStmt = $this->scwDb->prepare(
+                "UPDATE scw_locations
+                 SET amenities = :amenities,
+                     radar_contact_type = :radar_type,
+                     classification = :classification,
+                     raw_json = :raw_json,
+                     updated_at = NOW()
+                 WHERE uuid = :uuid"
+            );
+            $updStmt->execute([
+                'amenities' => $amenityNames,
+                'radar_type' => $radarContactType,
+                'classification' => $classification,
+                'raw_json' => json_encode($item, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+                'uuid' => $loc['uuid'],
+            ]);
+            $updated++;
+        }
+
+        return ['updated' => $updated, 'message' => sprintf('Amenities updated for %d locations', $updated)];
+    }
+
+    /**
+     * Delete duplicate rows in scw_vehicles that share the same name.
+     *
+     * Two passes:
+     *   1. Stub cleanup — delete ship-matrix stub rows (uuid IS NULL) that
+     *      have a matching real row (uuid IS NOT NULL) with the same name.
+     *      The stub is always inferior (no ports data). Stubs with unique
+     *      names (no real counterpart) are kept — they may be the only
+     *      source for that vehicle.
+     *   2. UUID dedup — for rows where uuid IS NOT NULL with the same name,
+     *      keep the one with the most ports in raw_json. If port counts are
+     *      equal, keep the one with the lowest id.
+     *
+     * This handles both existing duplicates from prior syncs and any edge
+     * cases where the API returns the same vehicle name with different uuids
+     * but no shipmatrix_id (e.g. PYAM Exec variants).
+     *
+     * @return int Number of deleted rows
+     */
+    private function dedupVehiclesByName(): int
+    {
+        // Pass 1: delete stub rows (uuid IS NULL) that duplicate a real row
+        // (uuid IS NOT NULL) by name. The stub has no ports data and is
+        // always inferior to the real row.
+        $stubSql = "DELETE FROM scw_vehicles
+                    WHERE uuid IS NULL
+                      AND name IN (
+                          SELECT name FROM scw_vehicles
+                          WHERE uuid IS NOT NULL
+                          GROUP BY name
+                      )";
+        $stubStmt = $this->scwDb->prepare($stubSql);
+        $stubStmt->execute();
+        $deleted = $stubStmt->rowCount();
+
+        // Pass 2: dedup rows where uuid IS NOT NULL — keep the one with the
+        // most ports in raw_json, tie-break by lowest id.
+        $sql = "WITH ranked AS (
+                    SELECT id, ROW_NUMBER() OVER (
+                        PARTITION BY name
+                        ORDER BY jsonb_array_length(COALESCE(raw_json->'ports', '[]'::jsonb)) DESC, id ASC
+                    ) AS rn
+                    FROM scw_vehicles
+                    WHERE uuid IS NOT NULL
+                )
+                DELETE FROM scw_vehicles WHERE id IN (SELECT id FROM ranked WHERE rn > 1)";
+        $stmt = $this->scwDb->prepare($sql);
+        $stmt->execute();
+        $deleted += $stmt->rowCount();
+
+        return $deleted;
     }
 
     /**
@@ -205,6 +339,42 @@ class ScwService
                     'message' => $e->getMessage(),
                 ];
             }
+        }
+
+        // Merge ship-matrix concept vehicles into scw_vehicles as stubs.
+        // This runs after both 'vehicles' and 'ship_matrix_vehicles' have been synced.
+        try {
+            $merged = $this->syncShipMatrixToScwVehicles();
+            $results['ship_matrix_merge'] = [
+                'imported' => $merged,
+                'success' => true,
+                'message' => sprintf('Merged %d ship-matrix vehicles into scw_vehicles', $merged),
+            ];
+            $totalImported += $merged;
+        } catch (Exception $e) {
+            $results['ship_matrix_merge'] = [
+                'imported' => 0,
+                'success' => false,
+                'message' => $e->getMessage(),
+            ];
+        }
+
+        // Sync amenities for landable locations (detail endpoint fetch).
+        // The list endpoint returns amenities: [] — detail pages are needed.
+        try {
+            $amenResult = $this->syncLocationAmenities();
+            $results['location_amenities'] = [
+                'imported' => $amenResult['updated'],
+                'success' => true,
+                'message' => $amenResult['message'],
+            ];
+            $totalImported += $amenResult['updated'];
+        } catch (Exception $e) {
+            $results['location_amenities'] = [
+                'imported' => 0,
+                'success' => false,
+                'message' => $e->getMessage(),
+            ];
         }
 
         // Persist the current API version after a successful full sync.
@@ -339,11 +509,54 @@ class ScwService
             return ['imported' => 0, 'meta_last_page' => $lastPage];
         }
 
+        // Deduplicate by name for the vehicles endpoint: the wiki API returns
+        // multiple entries for some vehicles (same name, same shipmatrix_id, but
+        // different uuid). Keep only the first occurrence per name within each
+        // page to prevent duplicate rows. The existing shipmatrix_id-based dedup
+        // in upsertRow() handles vehicles with a non-null shipmatrix_id, but
+        // vehicles with shipmatrix_id=NULL (e.g. PYAM Exec variants) would
+        // otherwise both be inserted.
+        if ($endpointKey === 'vehicles') {
+            $seenNames = [];
+            $dedupedItems = [];
+            foreach ($items as $item) {
+                $itemName = $item['name'] ?? '';
+                if ($itemName !== '' && isset($seenNames[$itemName])) {
+                    continue;
+                }
+                if ($itemName !== '') {
+                    $seenNames[$itemName] = true;
+                }
+                $dedupedItems[] = $item;
+            }
+            $items = $dedupedItems;
+        }
+
         $imported = 0;
         foreach ($items as $item) {
             $row = $this->mapApiItem($item, $endpointKey);
             if ($row !== null && $this->upsertRow($table, $row)) {
                 $imported++;
+            }
+
+            // For vehicles: fetch the detailed record (includes full ports with
+            // sub-ports + equipped item stats like DPS, shield HP, power output).
+            // The paginated list only has lightweight port metadata.
+            // The detail endpoint is /api/vehicles/{uuid}.
+            if ($endpointKey === 'vehicles' && !empty($item['uuid'])) {
+                $detailUrl = self::API_BASE . '/vehicles/' . rawurlencode($item['uuid']);
+                try {
+                    $detailResponse = $this->httpGet($detailUrl);
+                    $detailData = json_decode($detailResponse, true);
+                    if ($detailData && isset($detailData['data']) && is_array($detailData['data'])) {
+                        $detailRow = $this->mapApiItem($detailData['data'], $endpointKey);
+                        if ($detailRow !== null) {
+                            $this->upsertRow($table, $detailRow);
+                        }
+                    }
+                } catch (Exception $e) {
+                    // Silently skip detail fetch failures — the list item is already upserted
+                }
             }
         }
 
@@ -359,6 +572,15 @@ class ScwService
      */
     private function mapApiItem(array $item, string $endpointKey): ?array
     {
+        // Ship-matrix endpoint has no UUID — uses integer id as natural key
+        if ($endpointKey === 'ship_matrix_vehicles') {
+            $shipmatrixId = $item['id'] ?? null;
+            if (!$shipmatrixId) {
+                return null;
+            }
+            return $this->mapShipMatrixItem($item, $shipmatrixId);
+        }
+
         $uuid = $item['uuid'] ?? null;
         if (!$uuid) {
             return null;
@@ -407,6 +629,13 @@ class ScwService
                 $row['pledge_price'] = $item['msrp'] ?? null;
                 $row['msrp'] = $item['msrp'] ?? null;
                 $row['pledge_url'] = $item['pledge_url'] ?? null;
+                // Cross-reference to ship-matrix (id field on /vehicles items)
+                $row['shipmatrix_id'] = $item['id'] ?? null;
+                // Production status: /vehicles uses nested object or string
+                $prodStatus = $item['production_status'] ?? null;
+                $row['production_status'] = is_array($prodStatus) ? ($prodStatus['en_EN'] ?? null) : $prodStatus;
+                $prodNote = $item['production_note'] ?? null;
+                $row['production_note'] = is_array($prodNote) ? ($prodNote['en_EN'] ?? null) : $prodNote;
                 break;
 
             case 'items':
@@ -442,11 +671,22 @@ class ScwService
             case 'locations':
                 $row['name'] = $item['name'] ?? '';
                 $row['slug'] = $item['slug'] ?? null;
-                $row['type_name'] = $item['type_name'] ?? null;
-                $row['parent_name'] = $item['parent_name'] ?? null;
-                $row['parent_type'] = $item['parent_type'] ?? null;
-                $row['star_system_name'] = $item['star_system_name'] ?? null;
+                // SCW API uses nested objects: type.name, parent.name, parent.type_name
+                $row['type_name'] = $item['type']['name'] ?? null;
+                $row['classification'] = $item['type']['classification'] ?? null;
+                $row['parent_name'] = $item['parent']['name'] ?? null;
+                $row['parent_type'] = $item['parent']['type_name'] ?? null;
+                // 'system' is a flat string like "Stanton System"
+                $row['star_system_name'] = $item['system'] ?? null;
                 $row['designation'] = $item['designation'] ?? null;
+                // radar_contact_type is a nested object — name identifies SpaceStation, LandingPad, etc.
+                $row['radar_contact_type'] = $item['radar_contact_type']['name'] ?? null;
+                // Amenities: array of {uuid, name, display_name} → store as JSON array of name strings
+                $amenities = $item['amenities'] ?? [];
+                $row['amenities'] = json_encode(
+                    array_map(static fn($a) => $a['name'] ?? '', $amenities),
+                    JSON_UNESCAPED_UNICODE
+                );
                 // Description may be multi-lang
                 $desc = $item['description'] ?? null;
                 $row['description'] = is_array($desc) ? ($desc['en_EN'] ?? null) : $desc;
@@ -457,13 +697,193 @@ class ScwService
     }
 
     /**
-     * Upsert a single row into a table. Uses ON CONFLICT (uuid) DO UPDATE.
+     * Map a ship-matrix API item to a scw_shipmatrix_vehicles row.
+     *
+     * The ship-matrix endpoint (/api/ship-matrix/vehicles) has no UUID —
+     * it uses integer `id` + `chassis_id`. It includes concept/in-concept
+     * vehicles NOT present in /api/vehicles. Loaner UUIDs reference
+     * /vehicles entries (flight-ready vehicles that DO have UUIDs).
+     */
+    private function mapShipMatrixItem(array $item, int $shipmatrixId): array
+    {
+        $prodStatus = $item['production_status'] ?? null;
+        $prodStatusStr = is_array($prodStatus) ? ($prodStatus['en_EN'] ?? null) : $prodStatus;
+        $prodNote = $item['production_note'] ?? null;
+        $prodNoteStr = is_array($prodNote) ? ($prodNote['en_EN'] ?? null) : $prodNote;
+        $type = $item['type'] ?? null;
+        $typeStr = is_array($type) ? ($type['en_EN'] ?? null) : $type;
+        $size = $item['size'] ?? null;
+        $sizeStr = is_array($size) ? ($size['en_EN'] ?? null) : $size;
+        $foci = $item['foci'] ?? [];
+        $career = is_array($foci) && !empty($foci[0]['en_EN']) ? $foci[0]['en_EN'] : null;
+
+        // Extract loaner UUIDs as JSONB array
+        $loaners = $item['loaner'] ?? [];
+        $loanerUuids = [];
+        if (is_array($loaners)) {
+            foreach ($loaners as $loaner) {
+                if (!empty($loaner['uuid'])) {
+                    $loanerUuids[] = $loaner['uuid'];
+                }
+            }
+        }
+
+        return [
+            'shipmatrix_id'     => $shipmatrixId,
+            'chassis_id'        => $item['chassis_id'] ?? null,
+            'name'              => $item['name'] ?? '',
+            'slug'              => $item['slug'] ?? null,
+            'manufacturer_code' => $item['manufacturer']['code'] ?? null,
+            'manufacturer_name' => $item['manufacturer']['name'] ?? null,
+            'production_status' => $prodStatusStr,
+            'production_note'   => $prodNoteStr,
+            'type'              => $typeStr,
+            'size_class'        => $sizeStr,
+            'career'            => $career,
+            'crew_min'          => $item['crew']['min'] ?? null,
+            'crew_max'          => $item['crew']['max'] ?? null,
+            'cargo_capacity'    => $item['cargo_capacity'] ?? null,
+            'msrp'              => $item['msrp'] ?? null,
+            'pledge_url'        => $item['pledge_url'] ?? null,
+            'loaner_uuids'      => json_encode($loanerUuids, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+            'raw_json'          => json_encode($item, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+            'updated_at'        => date('c'),
+        ];
+    }
+
+    /**
+     * Merge ship-matrix vehicles into scw_vehicles as stub rows.
+     *
+     * After both 'vehicles' and 'ship_matrix_vehicles' have been synced,
+     * this method iterates scw_shipmatrix_vehicles and for each entry:
+     * - If scw_vehicles already has a row with the same shipmatrix_id → UPDATE
+     *   production_status/production_note (enrich the existing flight-ready row)
+     * - If no matching row exists (concept vehicles not in /vehicles) → INSERT
+     *   a stub row with uuid=NULL, shipmatrix_id set, and raw_json from ship-matrix
+     *
+     * @return int Number of rows merged (inserted + updated)
+     */
+    public function syncShipMatrixToScwVehicles(): int
+    {
+        // Fetch all ship-matrix rows
+        $stmt = $this->scwDb->query(
+            'SELECT shipmatrix_id, chassis_id, name, slug, manufacturer_code,
+                    manufacturer_name, production_status, production_note, type,
+                    size_class, career, crew_min, crew_max, cargo_capacity,
+                    msrp, pledge_url, loaner_uuids, raw_json
+             FROM scw_shipmatrix_vehicles'
+        );
+        $shipMatrixRows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+        if (empty($shipMatrixRows)) {
+            return 0;
+        }
+
+        $merged = 0;
+        $now = date('c');
+
+        // Size class mapping: string → integer (Small=2, Medium=3, Large=4, capital=5, vehicle=1)
+        $sizeMap = [
+            'vehicle' => 1, 'small' => 2, 'medium' => 3, 'large' => 4,
+            'capital' => 5, 'snub' => 0,
+        ];
+
+        foreach ($shipMatrixRows as $sm) {
+            $shipmatrixId = (int)$sm['shipmatrix_id'];
+
+            // Check if scw_vehicles already has this shipmatrix_id
+            $checkStmt = $this->scwDb->prepare(
+                'SELECT id, uuid FROM scw_vehicles WHERE shipmatrix_id = :sid'
+            );
+            $checkStmt->execute([':sid' => $shipmatrixId]);
+            $existing = $checkStmt->fetch(PDO::FETCH_ASSOC);
+
+            $sizeClassInt = $sizeMap[strtolower($sm['size_class'] ?? '')] ?? null;
+            $loanerJson = $sm['loaner_uuids'] ?? '[]';
+            // Build a raw_json that includes the loaner array for getLoanerVehicleIds() compatibility
+            $rawJson = $sm['raw_json'] ?? '{}';
+            // Ensure loaner array is in raw_json for loaner logic compatibility
+            $rawJsonDecoded = json_decode($rawJson, true);
+            if (is_array($rawJsonDecoded) && !isset($rawJsonDecoded['loaner'])) {
+                $loanerUuids = json_decode($loanerJson, true) ?? [];
+                if (!empty($loanerUuids)) {
+                    // Build loaner objects from UUIDs (name/slug unknown from ship-matrix stub)
+                    $rawJsonDecoded['loaner'] = array_map(fn($uuid) => ['uuid' => $uuid], $loanerUuids);
+                    $rawJson = json_encode($rawJsonDecoded, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+                }
+            }
+
+            if ($existing) {
+                // UPDATE: enrich existing flight-ready row with ship-matrix metadata
+                $updateStmt = $this->scwDb->prepare(
+                    'UPDATE scw_vehicles
+                     SET production_status = :ps,
+                         production_note = :pn
+                     WHERE id = :id'
+                );
+                $updateStmt->execute([
+                    ':ps' => $sm['production_status'],
+                    ':pn' => $sm['production_note'],
+                    ':id' => $existing['id'],
+                ]);
+                $merged++;
+            } else {
+                // INSERT stub: concept vehicle not in /vehicles
+                $insertStmt = $this->scwDb->prepare(
+                    'INSERT INTO scw_vehicles
+                        (uuid, name, slug, manufacturer_code, manufacturer_name,
+                         chassis_id, size_class, career, role, crew_min, crew_max,
+                         cargo_capacity, pledge_price, msrp, pledge_url,
+                         raw_json, shipmatrix_id, production_status, production_note,
+                         updated_at)
+                     VALUES
+                        (NULL, :name, :slug, :mfr_code, :mfr_name,
+                         :chassis_id, :size_class, :career, :role, :crew_min, :crew_max,
+                         :cargo, :msrp, :msrp2, :pledge_url,
+                         :raw_json::jsonb, :shipmatrix_id, :ps, :pn,
+                         :updated_at)'
+                );
+                $insertStmt->bindValue(':name', $sm['name']);
+                $insertStmt->bindValue(':slug', $sm['slug'], PDO::PARAM_STR);
+                $insertStmt->bindValue(':mfr_code', $sm['manufacturer_code'], PDO::PARAM_STR);
+                $insertStmt->bindValue(':mfr_name', $sm['manufacturer_name'], PDO::PARAM_STR);
+                $insertStmt->bindValue(':chassis_id', $sm['chassis_id'] !== null ? (int)$sm['chassis_id'] : null, PDO::PARAM_INT);
+                $insertStmt->bindValue(':size_class', $sizeClassInt, PDO::PARAM_INT);
+                $insertStmt->bindValue(':career', $sm['career'], PDO::PARAM_STR);
+                $insertStmt->bindValue(':role', $sm['type'], PDO::PARAM_STR);
+                $insertStmt->bindValue(':crew_min', $sm['crew_min'] !== null ? (int)$sm['crew_min'] : null, PDO::PARAM_INT);
+                $insertStmt->bindValue(':crew_max', $sm['crew_max'] !== null ? (int)$sm['crew_max'] : null, PDO::PARAM_INT);
+                $insertStmt->bindValue(':cargo', $sm['cargo_capacity'] !== null ? (float)$sm['cargo_capacity'] : null, PDO::PARAM_STR);
+                $insertStmt->bindValue(':msrp', $sm['msrp'] !== null ? (float)$sm['msrp'] : null, PDO::PARAM_STR);
+                $insertStmt->bindValue(':msrp2', $sm['msrp'] !== null ? (float)$sm['msrp'] : null, PDO::PARAM_STR);
+                $insertStmt->bindValue(':pledge_url', $sm['pledge_url'], PDO::PARAM_STR);
+                $insertStmt->bindValue(':raw_json', $rawJson, PDO::PARAM_STR);
+                $insertStmt->bindValue(':shipmatrix_id', $shipmatrixId, PDO::PARAM_INT);
+                $insertStmt->bindValue(':ps', $sm['production_status'], PDO::PARAM_STR);
+                $insertStmt->bindValue(':pn', $sm['production_note'], PDO::PARAM_STR);
+                $insertStmt->bindValue(':updated_at', $now, PDO::PARAM_STR);
+                $insertStmt->execute();
+                $merged++;
+            }
+        }
+
+        return $merged;
+    }
+
+    /**
+     * Upsert a single row into a table. Uses ON CONFLICT DO UPDATE.
+     *
+     * The conflict column is determined by the table: 'uuid' for most tables,
+     * 'shipmatrix_id' for scw_shipmatrix_vehicles.
      *
      * The `id` SERIAL column is auto-assigned on first insert and preserved
-     * on subsequent updates (uuid is the natural key).
+     * on subsequent updates (the conflict column is the natural key).
      */
     private function upsertRow(string $table, array $row): bool
     {
+        // Determine the conflict column for this table
+        $conflictCol = ($table === 'scw_shipmatrix_vehicles') ? 'shipmatrix_id' : 'uuid';
+
         // Get column list for this table (cached via static)
         static $tableCols = [];
         if (!isset($tableCols[$table])) {
@@ -485,27 +905,38 @@ class ScwService
             }
         }
 
-        if (empty($data) || !isset($data['uuid'])) {
+        if (empty($data) || !isset($data[$conflictCol])) {
             return false;
         }
 
+        // For scw_vehicles with uuid: if the row also has shipmatrix_id, there
+        // may be an existing stub row (uuid=NULL, same shipmatrix_id) from the
+        // ship-matrix merge. Delete any conflicting rows before upserting.
+        if ($table === 'scw_vehicles' && $conflictCol === 'uuid'
+                && !empty($data['shipmatrix_id']) && !empty($data['uuid'])) {
+            $delStmt = $this->scwDb->prepare(
+                'DELETE FROM scw_vehicles WHERE shipmatrix_id = :sid AND uuid IS DISTINCT FROM :uuid'
+            );
+            $delStmt->execute([':sid' => $data['shipmatrix_id'], ':uuid' => $data['uuid']]);
+        }
+
         // Skip the `id` column from the INSERT (it's SERIAL auto-assigned)
-        // but include it in the ON CONFLICT update exclusion.
         $insertCols = array_filter(array_keys($data), fn($c) => $c !== 'id');
         $placeholders = array_map(fn($c) => ":$c", $insertCols);
         $updateParts = [];
         foreach ($insertCols as $c) {
-            if ($c === 'uuid') {
+            if ($c === $conflictCol) {
                 continue;
             }
             $updateParts[] = "\"$c\" = EXCLUDED.\"$c\"";
         }
 
         $sql = sprintf(
-            'INSERT INTO "%s" (%s) VALUES (%s) ON CONFLICT (uuid) DO UPDATE SET %s',
+            'INSERT INTO "%s" (%s) VALUES (%s) ON CONFLICT (%s) DO UPDATE SET %s',
             $table,
             '"' . implode('", "', $insertCols) . '"',
             implode(', ', $placeholders),
+            $conflictCol,
             implode(', ', $updateParts)
         );
 
@@ -624,17 +1055,18 @@ class ScwService
         // Tables to propagate (scw_* tables). Loaners are no longer a
         // separate table: they live in scw_vehicles.raw_json->'loaner', which
         // is propagated as part of scw_vehicles.
-        $tables = ['scw_vehicles', 'scw_items', 'scw_commodities', 'scw_locations',
+        $tables = ['scw_vehicles', 'scw_shipmatrix_vehicles', 'scw_items', 'scw_commodities', 'scw_locations',
                    'scw_manufacturers'];
 
         foreach ($tables as $table) {
             try {
-                $sql = $this->exportTableAsUpsertSql($table);
-                if ($sql === '') {
+                $filePath = $this->exportTableAsUpsertSql($table);
+                if ($filePath === '') {
                     continue;
                 }
 
-                $result = $this->dockerExecPsql($containerName, $dbName, $sql);
+                $result = $this->dockerExecPsql($containerName, $dbName, $filePath, true);
+                @unlink($filePath);
                 if ($result['success']) {
                     $tablesPropagated++;
                 } else {
@@ -643,6 +1075,22 @@ class ScwService
             } catch (Exception $e) {
                 $errors[] = "{$table}: " . $e->getMessage();
             }
+        }
+
+        // Deduplicate scw_vehicles in the container DB: when the SCW API
+        // changes a vehicle's UUID, the propagation inserts a new row (new
+        // UUID) instead of updating the old one (old UUID). This leaves
+        // duplicate rows by name. The dedup keeps the row with the most ports
+        // and redirects users_vehicles + vehicle_loadouts FK references to
+        // the keeper before deleting the victims.
+        try {
+            $dedupSql = $this->buildVehicleDedupSql();
+            $dedupResult = $this->dockerExecPsql($containerName, $dbName, $dedupSql);
+            if (!$dedupResult['success'] && $dedupResult['output'] !== '') {
+                $errors[] = 'dedup_vehicles: ' . $dedupResult['output'];
+            }
+        } catch (Exception $e) {
+            $errors[] = 'dedup_vehicles: ' . $e->getMessage();
         }
 
         if (empty($errors)) {
@@ -681,22 +1129,41 @@ class ScwService
         // Tables to propagate (scw_* tables). Loaners are no longer a
         // separate table: they live in scw_vehicles.raw_json->'loaner', which
         // is propagated as part of scw_vehicles.
-        $tables = ['scw_vehicles', 'scw_items', 'scw_commodities', 'scw_locations',
+        $tables = ['scw_vehicles', 'scw_shipmatrix_vehicles', 'scw_items', 'scw_commodities', 'scw_locations',
                    'scw_manufacturers'];
 
         foreach ($tables as $table) {
             try {
-                $sql = $this->exportTableAsUpsertSql($table);
-                if ($sql === '') {
+                $filePath = $this->exportTableAsUpsertSql($table);
+                if ($filePath === '') {
                     continue; // no rows in source
                 }
 
-                // Execute the upsert SQL directly via PDO
-                $targetDb->exec($sql);
-                $tablesPropagated++;
+                // Execute the upsert SQL directly via PDO — read from temp
+                // file. The dev site has a local DB connection; file_get_contents
+                // is acceptable here (dev site typically has higher memory limits
+                // and fewer rows than production containers).
+                $sql = file_get_contents($filePath);
+                @unlink($filePath);
+                if ($sql !== false) {
+                    $targetDb->exec($sql);
+                    $tablesPropagated++;
+                }
             } catch (\Throwable $e) {
                 $errors[] = "{$table}: " . $e->getMessage();
             }
+        }
+
+        // Deduplicate scw_vehicles in the target DB: when the SCW API
+        // changes a vehicle's UUID, the propagation inserts a new row (new
+        // UUID) instead of updating the old one (old UUID). This leaves
+        // duplicate rows by name. The dedup keeps the row with the most ports
+        // and redirects users_vehicles + vehicle_loadouts FK references to
+        // the keeper before deleting the victims.
+        try {
+            $this->deduplicateVehiclesInTarget($targetDb);
+        } catch (\Throwable $e) {
+            $errors[] = 'dedup_vehicles: ' . $e->getMessage();
         }
 
         if (empty($errors)) {
@@ -726,10 +1193,11 @@ class ScwService
     /**
      * Export all rows from a scw_db table as INSERT ... ON CONFLICT upsert SQL.
      *
-     * Uses `uuid` as the conflict target (natural key). Generates SQL
-     * suitable for piping into `psql` via a temp file.
+     * Uses `uuid` as the conflict target (natural key). Streams the SQL
+     * to a temp file row-by-row (unbuffered fetch) to avoid exhausting
+     * PHP memory on large tables (e.g. scw_items with thousands of rows).
      *
-     * @return string SQL text (empty string if table has no rows)
+     * @return string Temp file path containing the SQL (empty string if table has no rows)
      */
     private function exportTableAsUpsertSql(string $table): string
     {
@@ -750,43 +1218,315 @@ class ScwService
             $colTypes[$c['column_name']] = strtolower($c['data_type']);
         }
 
-        $quotedCols = implode(', ', array_map(fn($c) => "\"$c\"", $colNames));
-        $rows = $this->scwDb->query("SELECT $quotedCols FROM \"$table\"")->fetchAll(PDO::FETCH_ASSOC);
+        // INSERT columns: exclude 'id' (SERIAL PK — auto-assigned by target sequence)
+        $insertCols = array_values(array_filter($colNames, fn($c) => $c !== 'id'));
+        $insertColTypes = [];
+        foreach ($insertCols as $c) {
+            $insertColTypes[$c] = $colTypes[$c];
+        }
 
-        if (empty($rows)) {
+        $quotedSelectCols = implode(', ', array_map(fn($c) => "\"$c\"", $colNames));
+        $quotedInsertCols = implode(', ', array_map(fn($c) => "\"$c\"", $insertCols));
+
+        // Lightweight COUNT check — avoid loading rows if table is empty
+        $countStmt = $this->scwDb->prepare("SELECT COUNT(*) FROM \"$table\"");
+        $countStmt->execute();
+        $rowCount = (int)$countStmt->fetchColumn();
+        if ($rowCount === 0) {
             return '';
         }
 
-        // Build upsert SQL — conflict on uuid (natural key)
+        // Build upsert SQL — conflict target depends on table
+        $conflictCol = ($table === 'scw_shipmatrix_vehicles') ? 'shipmatrix_id' : 'uuid';
+
+        // For scw_vehicles: rows with uuid=NULL (concept stubs) must use
+        // ON CONFLICT (shipmatrix_id), while rows with uuid use ON CONFLICT (uuid).
+        $useDualConflict = ($table === 'scw_vehicles');
+
         $updateParts = [];
-        foreach ($colNames as $col) {
-            if ($col === 'uuid' || $col === 'id') {
+        foreach ($insertCols as $col) {
+            if ($col === $conflictCol) {
                 continue;
             }
             $updateParts[] = "\"$col\" = EXCLUDED.\"$col\"";
         }
-        $updateClause = empty($updateParts) ? '' : ' ON CONFLICT (uuid) DO UPDATE SET ' . implode(', ', $updateParts);
+        $updateClause = empty($updateParts) ? '' : " ON CONFLICT ($conflictCol) DO UPDATE SET " . implode(', ', $updateParts);
 
-        $sqlLines = ["BEGIN;"];
-
-        foreach ($rows as $row) {
-            $values = [];
-            foreach ($colNames as $col) {
-                $val = $row[$col] ?? null;
-                $values[] = $this->formatSqlValue($val, $colTypes[$col] ?? 'text');
+        // For dual-conflict tables, build a second update clause for shipmatrix_id
+        $shipmatrixUpdateParts = [];
+        $shipmatrixUpdateClause = '';
+        if ($useDualConflict) {
+            foreach ($insertCols as $col) {
+                if ($col === 'shipmatrix_id') {
+                    continue;
+                }
+                $shipmatrixUpdateParts[] = "\"$col\" = EXCLUDED.\"$col\"";
             }
-
-            $sqlLines[] = sprintf(
-                'INSERT INTO "%s" (%s) VALUES (%s)%s;',
-                $table,
-                $quotedCols,
-                implode(', ', $values),
-                $updateClause
-            );
+            $shipmatrixUpdateClause = empty($shipmatrixUpdateParts) ? '' : ' ON CONFLICT (shipmatrix_id) DO UPDATE SET ' . implode(', ', $shipmatrixUpdateParts);
         }
 
-        $sqlLines[] = "COMMIT;";
-        return implode("\n", $sqlLines);
+        // Open temp file for streaming SQL output — avoids accumulating the
+        // entire SQL string in PHP memory.
+        $tmpFile = tempnam(sys_get_temp_dir(), 'scw_export_');
+        if ($tmpFile === false) {
+            return '';
+        }
+        $fh = fopen($tmpFile, 'w');
+        if ($fh === false) {
+            @unlink($tmpFile);
+            return '';
+        }
+
+        fwrite($fh, "BEGIN;\n");
+
+        // Reset the SERIAL sequence to MAX(id)+1 BEFORE inserting to avoid PK
+        // collisions. Previous propagations may have inserted rows with explicit
+        // id values, leaving the sequence out of sync.
+        // Only for tables with an `id` SERIAL column.
+        if (in_array('id', $colNames, true)) {
+            $seqName = "{$table}_id_seq";
+            fwrite($fh, "SELECT setval('{$seqName}', COALESCE((SELECT MAX(id) FROM \"{$table}\"), 0) + 1, false);\n");
+        }
+
+        // For scw_vehicles: DELETE stub rows first — lightweight query selecting
+        // only shipmatrix_id + uuid (much smaller than the full row set).
+        if ($useDualConflict) {
+            $stubStmt = $this->scwDb->prepare(
+                "SELECT shipmatrix_id, uuid FROM \"$table\" WHERE uuid IS NOT NULL AND shipmatrix_id IS NOT NULL"
+            );
+            $stubStmt->execute();
+            while ($stubRow = $stubStmt->fetch(PDO::FETCH_ASSOC)) {
+                fwrite($fh, sprintf(
+                    'DELETE FROM "%s" WHERE "shipmatrix_id" = %s AND "uuid" IS DISTINCT FROM %s;' . "\n",
+                    $table,
+                    $this->formatSqlValue($stubRow['shipmatrix_id'], 'integer'),
+                    $this->formatSqlValue($stubRow['uuid'], 'uuid')
+                ));
+            }
+            $stubStmt->closeCursor();
+        }
+
+        // Stream rows via unbuffered fetch — one row at a time, writing each
+        // INSERT statement to the temp file immediately. This avoids loading
+        // all rows into PHP memory at once.
+        $dataStmt = $this->scwDb->prepare("SELECT $quotedSelectCols FROM \"$table\"");
+        $dataStmt->execute();
+
+        while ($row = $dataStmt->fetch(PDO::FETCH_ASSOC)) {
+            $values = [];
+            foreach ($insertCols as $col) {
+                $val = $row[$col] ?? null;
+                $values[] = $this->formatSqlValue($val, $insertColTypes[$col] ?? 'text');
+            }
+
+            // For scw_vehicles: choose conflict clause based on whether uuid is NULL
+            $rowUpdateClause = $updateClause;
+            if ($useDualConflict && $row['uuid'] === null) {
+                $rowUpdateClause = $shipmatrixUpdateClause;
+            }
+
+            fwrite($fh, sprintf(
+                'INSERT INTO "%s" (%s) VALUES (%s)%s;' . "\n",
+                $table,
+                $quotedInsertCols,
+                implode(', ', $values),
+                $rowUpdateClause
+            ));
+        }
+        $dataStmt->closeCursor();
+
+        fwrite($fh, "COMMIT;\n");
+        fclose($fh);
+
+        return $tmpFile;
+    }
+
+    /**
+     * Build the SQL script for deduplicating scw_vehicles in a target DB.
+     *
+     * When the star-citizen.wiki API changes a vehicle's UUID, the
+     * propagation upsert (ON CONFLICT (uuid)) inserts a NEW row instead of
+     * updating the existing one (which has the old UUID). This leaves
+     * duplicate rows by name.
+     *
+     * This script:
+     *   1. Stub cleanup — deletes ship-matrix stub rows (uuid IS NULL) that
+     *      duplicate a real row (uuid IS NOT NULL) by name. Stubs that have
+     *      FK references in users_vehicles or vehicle_loadouts are skipped
+     *      (left in place for a separate data fix) to avoid FK violations.
+     *   2. Identifies duplicate groups (same name, multiple non-null uuids)
+     *   3. For each group, picks the keeper (most ports in raw_json->'ports')
+     *   4. Redirects users_vehicles.vehicle FK references to the keeper
+     *   5. Redirects vehicle_loadouts.vehicle_id FK references to the keeper
+     *      (deleting conflicting loadouts that would violate the UNIQUE
+     *      (vehicle_id, user_id, name) constraint first)
+     *   6. Deletes the non-keeper (victim) rows from scw_vehicles
+     *
+     * The users_vehicles and vehicle_loadouts operations are guarded by
+     * DO $$ ... $$ blocks that check information_schema.tables first, so the
+     * script is safe to run even on DBs where those tables don't exist yet.
+     *
+     * @return string A complete BEGIN; ... COMMIT; SQL script
+     */
+    private function buildVehicleDedupSql(): string
+    {
+        return <<<'SQL'
+BEGIN;
+
+-- -----------------------------------------------------------------------
+-- Pass 1: stub cleanup — delete ship-matrix stub rows (uuid IS NULL) that
+-- duplicate a real row (uuid IS NOT NULL) by name. Stubs that have FK
+-- references in users_vehicles or vehicle_loadouts are skipped (left in
+-- place) to avoid FK violation errors. The DELETE is guarded by table
+-- existence checks so it is safe on DBs where those tables don't exist yet.
+-- -----------------------------------------------------------------------
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM information_schema.tables
+        WHERE table_schema = 'public' AND table_name = 'users_vehicles'
+    ) AND EXISTS (
+        SELECT 1 FROM information_schema.tables
+        WHERE table_schema = 'public' AND table_name = 'vehicle_loadouts'
+    ) THEN
+        DELETE FROM scw_vehicles sv
+        WHERE sv.uuid IS NULL
+          AND sv.name IN (
+              SELECT name FROM scw_vehicles WHERE uuid IS NOT NULL GROUP BY name
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM users_vehicles uv WHERE uv.vehicle = sv.id
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM vehicle_loadouts vl WHERE vl.vehicle_id = sv.id
+          );
+    ELSIF EXISTS (
+        SELECT 1 FROM information_schema.tables
+        WHERE table_schema = 'public' AND table_name = 'users_vehicles'
+    ) THEN
+        DELETE FROM scw_vehicles sv
+        WHERE sv.uuid IS NULL
+          AND sv.name IN (
+              SELECT name FROM scw_vehicles WHERE uuid IS NOT NULL GROUP BY name
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM users_vehicles uv WHERE uv.vehicle = sv.id
+          );
+    ELSIF EXISTS (
+        SELECT 1 FROM information_schema.tables
+        WHERE table_schema = 'public' AND table_name = 'vehicle_loadouts'
+    ) THEN
+        DELETE FROM scw_vehicles sv
+        WHERE sv.uuid IS NULL
+          AND sv.name IN (
+              SELECT name FROM scw_vehicles WHERE uuid IS NOT NULL GROUP BY name
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM vehicle_loadouts vl WHERE vl.vehicle_id = sv.id
+          );
+    ELSE
+        DELETE FROM scw_vehicles sv
+        WHERE sv.uuid IS NULL
+          AND sv.name IN (
+              SELECT name FROM scw_vehicles WHERE uuid IS NOT NULL GROUP BY name
+          );
+    END IF;
+END $$;
+
+DROP TABLE IF EXISTS _scw_dedup_keepers;
+DROP TABLE IF EXISTS _scw_dedup_victims;
+
+CREATE TEMP TABLE _scw_dedup_keepers AS
+SELECT id, name FROM (
+    SELECT id, name,
+        ROW_NUMBER() OVER (
+            PARTITION BY name
+            ORDER BY jsonb_array_length(COALESCE(raw_json->'ports', '[]'::jsonb)) DESC, id ASC
+        ) AS rn
+    FROM scw_vehicles
+    WHERE uuid IS NOT NULL
+) ranked WHERE rn = 1;
+
+CREATE TEMP TABLE _scw_dedup_victims AS
+SELECT id, name FROM (
+    SELECT id, name,
+        ROW_NUMBER() OVER (
+            PARTITION BY name
+            ORDER BY jsonb_array_length(COALESCE(raw_json->'ports', '[]'::jsonb)) DESC, id ASC
+        ) AS rn
+    FROM scw_vehicles
+    WHERE uuid IS NOT NULL
+) ranked WHERE rn > 1;
+
+-- Redirect users_vehicles.vehicle references from victims to keepers
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM information_schema.tables
+        WHERE table_schema = 'public' AND table_name = 'users_vehicles'
+    ) THEN
+        UPDATE users_vehicles uv
+        SET vehicle = k.id
+        FROM _scw_dedup_victims v
+        JOIN _scw_dedup_keepers k ON k.name = v.name
+        WHERE uv.vehicle = v.id;
+    END IF;
+END $$;
+
+-- Redirect vehicle_loadouts.vehicle_id references from victims to keepers
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM information_schema.tables
+        WHERE table_schema = 'public' AND table_name = 'vehicle_loadouts'
+    ) THEN
+        -- Delete conflicting loadouts first: if the keeper already has a
+        -- loadout with the same (user_id, name), the victim's loadout would
+        -- violate the UNIQUE (vehicle_id, user_id, name) constraint after
+        -- redirect. Delete the victim's copy (keeper's wins).
+        DELETE FROM vehicle_loadouts vl
+        USING _scw_dedup_victims v
+        JOIN _scw_dedup_keepers k ON k.name = v.name
+        WHERE vl.vehicle_id = v.id
+        AND EXISTS (
+            SELECT 1 FROM vehicle_loadouts vl2
+            WHERE vl2.vehicle_id = k.id
+              AND vl2.user_id = vl.user_id
+              AND vl2.name = vl.name
+        );
+
+        -- Redirect remaining loadouts from victims to keepers
+        UPDATE vehicle_loadouts vl
+        SET vehicle_id = k.id
+        FROM _scw_dedup_victims v
+        JOIN _scw_dedup_keepers k ON k.name = v.name
+        WHERE vl.vehicle_id = v.id;
+    END IF;
+END $$;
+
+-- Delete victim rows from scw_vehicles
+DELETE FROM scw_vehicles
+WHERE id IN (SELECT id FROM _scw_dedup_victims);
+
+DROP TABLE _scw_dedup_keepers;
+DROP TABLE _scw_dedup_victims;
+
+COMMIT;
+SQL;
+    }
+
+    /**
+     * Deduplicate scw_vehicles in a target database via a direct PDO connection.
+     *
+     * Wrapper around {@see buildVehicleDedupSql()} that executes the dedup
+     * SQL against the given PDO connection. Used by
+     * {@see propagateToDirectDb()} for the dev site (non-container) case.
+     *
+     * @param PDO $targetDb A PDO connection to the target database
+     */
+    private function deduplicateVehiclesInTarget(PDO $targetDb): void
+    {
+        $targetDb->exec($this->buildVehicleDedupSql());
     }
 
     /**
@@ -860,17 +1600,21 @@ class ScwService
      * @param string $sql SQL to execute
      * @return array{success: bool, output: string, exit_code: int}
      */
-    private function dockerExecPsql(string $containerName, string $dbName, string $sql): array
+    private function dockerExecPsql(string $containerName, string $dbName, string $sqlOrFilePath, bool $isFilePath = false): array
     {
-        $tmpFile = tempnam(sys_get_temp_dir(), 'scw_sync_');
-        if ($tmpFile === false) {
-            return ['success' => false, 'output' => 'Failed to create temp file', 'exit_code' => -1];
-        }
+        if ($isFilePath) {
+            $tmpFile = $sqlOrFilePath;
+        } else {
+            $tmpFile = tempnam(sys_get_temp_dir(), 'scw_sync_');
+            if ($tmpFile === false) {
+                return ['success' => false, 'output' => 'Failed to create temp file', 'exit_code' => -1];
+            }
 
-        $bytesWritten = file_put_contents($tmpFile, $sql);
-        if ($bytesWritten === false) {
-            @unlink($tmpFile);
-            return ['success' => false, 'output' => 'Failed to write SQL to temp file', 'exit_code' => -1];
+            $bytesWritten = file_put_contents($tmpFile, $sqlOrFilePath);
+            if ($bytesWritten === false) {
+                @unlink($tmpFile);
+                return ['success' => false, 'output' => 'Failed to write SQL to temp file', 'exit_code' => -1];
+            }
         }
 
         $remotePath = '/tmp/' . basename($tmpFile) . '.sql';
@@ -883,7 +1627,10 @@ class ScwService
         );
         $copyResult = $this->executeCommand($copyCmd);
 
-        @unlink($tmpFile);
+        // Only unlink if we created the temp file (not a caller-provided file path)
+        if (!$isFilePath) {
+            @unlink($tmpFile);
+        }
 
         if (!$copyResult['success']) {
             return [

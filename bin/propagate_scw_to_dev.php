@@ -170,11 +170,12 @@ try {
     // Show post-propagation row counts in the target DB
     fwrite(STDOUT, "\n--- Target DB row counts (after propagation) ---\n");
     $checkTables = [
-        'scw_vehicles'        => 'scw_vehicles',
-        'scw_items'           => 'scw_items',
-        'scw_commodities'     => 'scw_commodities',
-        'scw_locations'       => 'scw_locations',
-        'scw_manufacturers'   => 'scw_manufacturers',
+        'scw_vehicles'              => 'scw_vehicles',
+        'scw_shipmatrix_vehicles'   => 'scw_shipmatrix_vehicles',
+        'scw_items'                 => 'scw_items',
+        'scw_commodities'           => 'scw_commodities',
+        'scw_locations'             => 'scw_locations',
+        'scw_manufacturers'         => 'scw_manufacturers',
     ];
     foreach ($checkTables as $table => $label) {
         try {

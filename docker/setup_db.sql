@@ -1,7 +1,7 @@
 
 CREATE SCHEMA archive;
 
-ALTER SCHEMA archive OWNER TO dscu;
+ALTER SCHEMA archive OWNER TO postgres;
 
 CREATE TYPE public.credit_source_type AS ENUM (
     'EVENT_CREDIT',
@@ -12,14 +12,14 @@ CREATE TYPE public.credit_source_type AS ENUM (
     'EVENT_USE_CREDIT'
 );
 
-ALTER TYPE public.credit_source_type OWNER TO dscu;
+ALTER TYPE public.credit_source_type OWNER TO postgres;
 
 CREATE TYPE public.credit_status AS ENUM (
     'PENDING',
     'CONFIRMED'
 );
 
-ALTER TYPE public.credit_status OWNER TO dscu;
+ALTER TYPE public.credit_status OWNER TO postgres;
 
 CREATE FUNCTION public.trg_set_updated_at() RETURNS trigger
     LANGUAGE plpgsql
@@ -30,7 +30,7 @@ BEGIN
 END;
 $$;
 
-ALTER FUNCTION public.trg_set_updated_at() OWNER TO dscu;
+ALTER FUNCTION public.trg_set_updated_at() OWNER TO postgres;
 
 CREATE FUNCTION public.update_asset_log_timestamp() RETURNS trigger
     LANGUAGE plpgsql
@@ -41,7 +41,7 @@ BEGIN
 END;
 $$;
 
-ALTER FUNCTION public.update_asset_log_timestamp() OWNER TO dscu;
+ALTER FUNCTION public.update_asset_log_timestamp() OWNER TO postgres;
 
 CREATE FUNCTION public.update_asset_timestamp() RETURNS trigger
     LANGUAGE plpgsql
@@ -52,7 +52,7 @@ BEGIN
 END;
 $$;
 
-ALTER FUNCTION public.update_asset_timestamp() OWNER TO dscu;
+ALTER FUNCTION public.update_asset_timestamp() OWNER TO postgres;
 
 SET default_tablespace = '';
 
@@ -77,7 +77,7 @@ CREATE TABLE archive.archive_asset_logs (
     backup_id bigint NOT NULL
 );
 
-ALTER TABLE archive.archive_asset_logs OWNER TO dscu;
+ALTER TABLE archive.archive_asset_logs OWNER TO postgres;
 
 CREATE TABLE archive.archive_assets (
     id bigint NOT NULL,
@@ -97,7 +97,7 @@ CREATE TABLE archive.archive_assets (
     backup_id bigint NOT NULL
 );
 
-ALTER TABLE archive.archive_assets OWNER TO dscu;
+ALTER TABLE archive.archive_assets OWNER TO postgres;
 
 CREATE TABLE archive.archive_bank_transactions (
     id bigint NOT NULL,
@@ -117,7 +117,7 @@ CREATE TABLE archive.archive_bank_transactions (
     backup_id bigint NOT NULL
 );
 
-ALTER TABLE archive.archive_bank_transactions OWNER TO dscu;
+ALTER TABLE archive.archive_bank_transactions OWNER TO postgres;
 
 CREATE TABLE archive.archive_discord_event_assignments (
     id integer NOT NULL,
@@ -129,7 +129,7 @@ CREATE TABLE archive.archive_discord_event_assignments (
     backup_id bigint NOT NULL
 );
 
-ALTER TABLE archive.archive_discord_event_assignments OWNER TO dscu;
+ALTER TABLE archive.archive_discord_event_assignments OWNER TO postgres;
 
 CREATE TABLE archive.archive_discord_event_signups (
     id integer NOT NULL,
@@ -141,7 +141,7 @@ CREATE TABLE archive.archive_discord_event_signups (
     backup_id bigint NOT NULL
 );
 
-ALTER TABLE archive.archive_discord_event_signups OWNER TO dscu;
+ALTER TABLE archive.archive_discord_event_signups OWNER TO postgres;
 
 CREATE TABLE archive.archive_discord_event_squad_members (
     id integer NOT NULL,
@@ -153,7 +153,7 @@ CREATE TABLE archive.archive_discord_event_squad_members (
     backup_id bigint NOT NULL
 );
 
-ALTER TABLE archive.archive_discord_event_squad_members OWNER TO dscu;
+ALTER TABLE archive.archive_discord_event_squad_members OWNER TO postgres;
 
 CREATE TABLE archive.archive_discord_event_squads (
     id integer NOT NULL,
@@ -164,7 +164,7 @@ CREATE TABLE archive.archive_discord_event_squads (
     backup_id bigint NOT NULL
 );
 
-ALTER TABLE archive.archive_discord_event_squads OWNER TO dscu;
+ALTER TABLE archive.archive_discord_event_squads OWNER TO postgres;
 
 CREATE TABLE archive.archive_discord_events (
     id integer NOT NULL,
@@ -195,7 +195,7 @@ CREATE TABLE archive.archive_discord_events (
     backup_id bigint NOT NULL
 );
 
-ALTER TABLE archive.archive_discord_events OWNER TO dscu;
+ALTER TABLE archive.archive_discord_events OWNER TO postgres;
 
 CREATE TABLE archive.archive_notifications (
     id integer NOT NULL,
@@ -207,7 +207,7 @@ CREATE TABLE archive.archive_notifications (
     backup_id bigint NOT NULL
 );
 
-ALTER TABLE archive.archive_notifications OWNER TO dscu;
+ALTER TABLE archive.archive_notifications OWNER TO postgres;
 
 CREATE TABLE archive.archive_operations (
     id integer NOT NULL,
@@ -223,7 +223,7 @@ CREATE TABLE archive.archive_operations (
     backup_id bigint NOT NULL
 );
 
-ALTER TABLE archive.archive_operations OWNER TO dscu;
+ALTER TABLE archive.archive_operations OWNER TO postgres;
 
 CREATE TABLE archive.archive_system_logs (
     id integer NOT NULL,
@@ -236,7 +236,7 @@ CREATE TABLE archive.archive_system_logs (
     backup_id bigint NOT NULL
 );
 
-ALTER TABLE archive.archive_system_logs OWNER TO dscu;
+ALTER TABLE archive.archive_system_logs OWNER TO postgres;
 
 CREATE TABLE archive.archive_user_credits (
     id bigint NOT NULL,
@@ -252,7 +252,7 @@ CREATE TABLE archive.archive_user_credits (
     backup_id bigint NOT NULL
 );
 
-ALTER TABLE archive.archive_user_credits OWNER TO dscu;
+ALTER TABLE archive.archive_user_credits OWNER TO postgres;
 
 CREATE TABLE archive.archive_users_vehicles (
     id integer NOT NULL,
@@ -264,7 +264,7 @@ CREATE TABLE archive.archive_users_vehicles (
     backup_id bigint NOT NULL
 );
 
-ALTER TABLE archive.archive_users_vehicles OWNER TO dscu;
+ALTER TABLE archive.archive_users_vehicles OWNER TO postgres;
 
 CREATE TABLE archive.db_backups (
     id bigint NOT NULL,
@@ -278,7 +278,7 @@ CREATE TABLE archive.db_backups (
     is_annual boolean DEFAULT false NOT NULL
 );
 
-ALTER TABLE archive.db_backups OWNER TO dscu;
+ALTER TABLE archive.db_backups OWNER TO postgres;
 
 CREATE SEQUENCE archive.db_backups_id_seq
     START WITH 1
@@ -287,7 +287,7 @@ CREATE SEQUENCE archive.db_backups_id_seq
     NO MAXVALUE
     CACHE 1;
 
-ALTER SEQUENCE archive.db_backups_id_seq OWNER TO dscu;
+ALTER SEQUENCE archive.db_backups_id_seq OWNER TO postgres;
 
 ALTER SEQUENCE archive.db_backups_id_seq OWNED BY archive.db_backups.id;
 
@@ -309,7 +309,7 @@ CREATE TABLE public.asset_logs (
     updated_at timestamp without time zone DEFAULT CURRENT_TIMESTAMP
 );
 
-ALTER TABLE public.asset_logs OWNER TO dscu;
+ALTER TABLE public.asset_logs OWNER TO postgres;
 
 CREATE SEQUENCE public.asset_logs_id_seq
     START WITH 1
@@ -318,7 +318,7 @@ CREATE SEQUENCE public.asset_logs_id_seq
     NO MAXVALUE
     CACHE 1;
 
-ALTER SEQUENCE public.asset_logs_id_seq OWNER TO dscu;
+ALTER SEQUENCE public.asset_logs_id_seq OWNER TO postgres;
 
 ALTER SEQUENCE public.asset_logs_id_seq OWNED BY public.asset_logs.id;
 
@@ -332,7 +332,7 @@ CREATE TABLE public.asset_price (
     CONSTRAINT asset_price_payment_method_check CHECK (((payment_method)::text = ANY ((ARRAY['auec'::character varying, 'credits'::character varying, 'both'::character varying, 'none'::character varying])::text[])))
 );
 
-ALTER TABLE public.asset_price OWNER TO dscu;
+ALTER TABLE public.asset_price OWNER TO postgres;
 
 CREATE SEQUENCE public.asset_prices_id_seq
     AS integer
@@ -342,7 +342,7 @@ CREATE SEQUENCE public.asset_prices_id_seq
     NO MAXVALUE
     CACHE 1;
 
-ALTER SEQUENCE public.asset_prices_id_seq OWNER TO dscu;
+ALTER SEQUENCE public.asset_prices_id_seq OWNER TO postgres;
 
 ALTER SEQUENCE public.asset_prices_id_seq OWNED BY public.asset_price.id;
 
@@ -363,7 +363,7 @@ CREATE TABLE public.assets (
     status character varying(20) DEFAULT 'STOCKED'::character varying
 );
 
-ALTER TABLE public.assets OWNER TO dscu;
+ALTER TABLE public.assets OWNER TO postgres;
 
 CREATE SEQUENCE public.assets_id_seq
     START WITH 1
@@ -372,7 +372,7 @@ CREATE SEQUENCE public.assets_id_seq
     NO MAXVALUE
     CACHE 1;
 
-ALTER SEQUENCE public.assets_id_seq OWNER TO dscu;
+ALTER SEQUENCE public.assets_id_seq OWNER TO postgres;
 
 ALTER SEQUENCE public.assets_id_seq OWNED BY public.assets.id;
 
@@ -393,7 +393,7 @@ CREATE TABLE public.bank_transactions (
     operation_id integer
 );
 
-ALTER TABLE public.bank_transactions OWNER TO dscu;
+ALTER TABLE public.bank_transactions OWNER TO postgres;
 
 CREATE SEQUENCE public.bank_transactions_id_seq
     START WITH 1
@@ -402,7 +402,7 @@ CREATE SEQUENCE public.bank_transactions_id_seq
     NO MAXVALUE
     CACHE 1;
 
-ALTER SEQUENCE public.bank_transactions_id_seq OWNER TO dscu;
+ALTER SEQUENCE public.bank_transactions_id_seq OWNER TO postgres;
 
 ALTER SEQUENCE public.bank_transactions_id_seq OWNED BY public.bank_transactions.id;
 
@@ -418,7 +418,7 @@ CREATE TABLE public.collab_relay_nets (
     launcher_url text
 );
 
-ALTER TABLE public.collab_relay_nets OWNER TO dscu;
+ALTER TABLE public.collab_relay_nets OWNER TO postgres;
 
 COMMENT ON COLUMN public.collab_relay_nets.direct_uri IS 'Direct starcomms:// protocol URI for the launcher (opens desktop client immediately). NULL = not minted; fall back to launcher_url (web launcher page).';
 
@@ -434,7 +434,7 @@ CREATE SEQUENCE public.collab_relay_nets_id_seq
     NO MAXVALUE
     CACHE 1;
 
-ALTER SEQUENCE public.collab_relay_nets_id_seq OWNER TO dscu;
+ALTER SEQUENCE public.collab_relay_nets_id_seq OWNER TO postgres;
 
 ALTER SEQUENCE public.collab_relay_nets_id_seq OWNED BY public.collab_relay_nets.id;
 
@@ -444,10 +444,10 @@ CREATE TABLE public.discord_event_assignments (
     user_id integer NOT NULL,
     vehicle_id integer NOT NULL,
     location_id integer NOT NULL,
-    location_type character varying(10) NOT NULL
+    location_type character varying(50) NOT NULL
 );
 
-ALTER TABLE public.discord_event_assignments OWNER TO dscu;
+ALTER TABLE public.discord_event_assignments OWNER TO postgres;
 
 CREATE SEQUENCE public.discord_event_assignments_id_seq
     AS integer
@@ -457,7 +457,7 @@ CREATE SEQUENCE public.discord_event_assignments_id_seq
     NO MAXVALUE
     CACHE 1;
 
-ALTER SEQUENCE public.discord_event_assignments_id_seq OWNER TO dscu;
+ALTER SEQUENCE public.discord_event_assignments_id_seq OWNER TO postgres;
 
 ALTER SEQUENCE public.discord_event_assignments_id_seq OWNED BY public.discord_event_assignments.id;
 
@@ -470,7 +470,7 @@ CREATE TABLE public.discord_event_signups (
     minutes_present integer DEFAULT 0
 );
 
-ALTER TABLE public.discord_event_signups OWNER TO dscu;
+ALTER TABLE public.discord_event_signups OWNER TO postgres;
 
 CREATE SEQUENCE public.discord_event_signups_id_seq
     AS integer
@@ -480,7 +480,7 @@ CREATE SEQUENCE public.discord_event_signups_id_seq
     NO MAXVALUE
     CACHE 1;
 
-ALTER SEQUENCE public.discord_event_signups_id_seq OWNER TO dscu;
+ALTER SEQUENCE public.discord_event_signups_id_seq OWNER TO postgres;
 
 ALTER SEQUENCE public.discord_event_signups_id_seq OWNED BY public.discord_event_signups.id;
 
@@ -493,7 +493,7 @@ CREATE TABLE public.discord_event_squad_members (
     created_at timestamp without time zone DEFAULT CURRENT_TIMESTAMP
 );
 
-ALTER TABLE public.discord_event_squad_members OWNER TO dscu;
+ALTER TABLE public.discord_event_squad_members OWNER TO postgres;
 
 CREATE SEQUENCE public.discord_event_squad_members_id_seq
     AS integer
@@ -503,7 +503,7 @@ CREATE SEQUENCE public.discord_event_squad_members_id_seq
     NO MAXVALUE
     CACHE 1;
 
-ALTER SEQUENCE public.discord_event_squad_members_id_seq OWNER TO dscu;
+ALTER SEQUENCE public.discord_event_squad_members_id_seq OWNER TO postgres;
 
 ALTER SEQUENCE public.discord_event_squad_members_id_seq OWNED BY public.discord_event_squad_members.id;
 
@@ -517,7 +517,7 @@ CREATE TABLE public.discord_event_squads (
     starcomms_archive_uid character varying(64) DEFAULT NULL::character varying
 );
 
-ALTER TABLE public.discord_event_squads OWNER TO dscu;
+ALTER TABLE public.discord_event_squads OWNER TO postgres;
 
 CREATE SEQUENCE public.discord_event_squads_id_seq
     AS integer
@@ -527,7 +527,7 @@ CREATE SEQUENCE public.discord_event_squads_id_seq
     NO MAXVALUE
     CACHE 1;
 
-ALTER SEQUENCE public.discord_event_squads_id_seq OWNER TO dscu;
+ALTER SEQUENCE public.discord_event_squads_id_seq OWNER TO postgres;
 
 ALTER SEQUENCE public.discord_event_squads_id_seq OWNED BY public.discord_event_squads.id;
 
@@ -564,7 +564,7 @@ CREATE TABLE public.discord_events (
     starcomms_leader_net_uid character varying(64) DEFAULT NULL::character varying
 );
 
-ALTER TABLE public.discord_events OWNER TO dscu;
+ALTER TABLE public.discord_events OWNER TO postgres;
 
 COMMENT ON COLUMN public.discord_events.collab_share_id IS 'References portal collab_event_shares.id (app-enforced, no FK since cross-DB). NULL = not shared.';
 
@@ -587,7 +587,7 @@ CREATE TABLE public.discord_events_category (
     shareable boolean DEFAULT false NOT NULL
 );
 
-ALTER TABLE public.discord_events_category OWNER TO dscu;
+ALTER TABLE public.discord_events_category OWNER TO postgres;
 
 CREATE SEQUENCE public.discord_events_category_id_seq
     AS integer
@@ -597,7 +597,7 @@ CREATE SEQUENCE public.discord_events_category_id_seq
     NO MAXVALUE
     CACHE 1;
 
-ALTER SEQUENCE public.discord_events_category_id_seq OWNER TO dscu;
+ALTER SEQUENCE public.discord_events_category_id_seq OWNER TO postgres;
 
 ALTER SEQUENCE public.discord_events_category_id_seq OWNED BY public.discord_events_category.id;
 
@@ -609,7 +609,7 @@ CREATE SEQUENCE public.discord_events_id_seq
     NO MAXVALUE
     CACHE 1;
 
-ALTER SEQUENCE public.discord_events_id_seq OWNER TO dscu;
+ALTER SEQUENCE public.discord_events_id_seq OWNER TO postgres;
 
 ALTER SEQUENCE public.discord_events_id_seq OWNED BY public.discord_events.id;
 
@@ -628,7 +628,7 @@ CREATE TABLE public.loadouts_fps (
     creator_id integer
 );
 
-ALTER TABLE public.loadouts_fps OWNER TO dscu;
+ALTER TABLE public.loadouts_fps OWNER TO postgres;
 
 CREATE SEQUENCE public.loadouts_fps_id_seq
     AS integer
@@ -638,7 +638,7 @@ CREATE SEQUENCE public.loadouts_fps_id_seq
     NO MAXVALUE
     CACHE 1;
 
-ALTER SEQUENCE public.loadouts_fps_id_seq OWNER TO dscu;
+ALTER SEQUENCE public.loadouts_fps_id_seq OWNER TO postgres;
 
 ALTER SEQUENCE public.loadouts_fps_id_seq OWNED BY public.loadouts_fps.id;
 
@@ -650,7 +650,7 @@ CREATE TABLE public.login_security (
     last_attempt timestamp without time zone DEFAULT CURRENT_TIMESTAMP
 );
 
-ALTER TABLE public.login_security OWNER TO dscu;
+ALTER TABLE public.login_security OWNER TO postgres;
 
 CREATE SEQUENCE public.login_security_id_seq
     AS integer
@@ -660,7 +660,7 @@ CREATE SEQUENCE public.login_security_id_seq
     NO MAXVALUE
     CACHE 1;
 
-ALTER SEQUENCE public.login_security_id_seq OWNER TO dscu;
+ALTER SEQUENCE public.login_security_id_seq OWNER TO postgres;
 
 ALTER SEQUENCE public.login_security_id_seq OWNED BY public.login_security.id;
 
@@ -673,7 +673,7 @@ CREATE TABLE public.notifications (
     read_at timestamp without time zone
 );
 
-ALTER TABLE public.notifications OWNER TO dscu;
+ALTER TABLE public.notifications OWNER TO postgres;
 
 CREATE SEQUENCE public.notifications_id_seq
     AS integer
@@ -683,7 +683,7 @@ CREATE SEQUENCE public.notifications_id_seq
     NO MAXVALUE
     CACHE 1;
 
-ALTER SEQUENCE public.notifications_id_seq OWNER TO dscu;
+ALTER SEQUENCE public.notifications_id_seq OWNER TO postgres;
 
 ALTER SEQUENCE public.notifications_id_seq OWNED BY public.notifications.id;
 
@@ -700,7 +700,7 @@ CREATE TABLE public.operations (
     source_operation_id integer
 );
 
-ALTER TABLE public.operations OWNER TO dscu;
+ALTER TABLE public.operations OWNER TO postgres;
 
 CREATE SEQUENCE public.operations_id_seq
     AS integer
@@ -710,7 +710,7 @@ CREATE SEQUENCE public.operations_id_seq
     NO MAXVALUE
     CACHE 1;
 
-ALTER SEQUENCE public.operations_id_seq OWNER TO dscu;
+ALTER SEQUENCE public.operations_id_seq OWNER TO postgres;
 
 ALTER SEQUENCE public.operations_id_seq OWNED BY public.operations.id;
 
@@ -723,7 +723,7 @@ CREATE TABLE public.push_subscriptions (
     created_at timestamp without time zone DEFAULT CURRENT_TIMESTAMP
 );
 
-ALTER TABLE public.push_subscriptions OWNER TO dscu;
+ALTER TABLE public.push_subscriptions OWNER TO postgres;
 
 CREATE SEQUENCE public.push_subscriptions_id_seq
     AS integer
@@ -733,7 +733,7 @@ CREATE SEQUENCE public.push_subscriptions_id_seq
     NO MAXVALUE
     CACHE 1;
 
-ALTER SEQUENCE public.push_subscriptions_id_seq OWNER TO dscu;
+ALTER SEQUENCE public.push_subscriptions_id_seq OWNER TO postgres;
 
 ALTER SEQUENCE public.push_subscriptions_id_seq OWNED BY public.push_subscriptions.id;
 
@@ -744,7 +744,7 @@ CREATE TABLE public.role_configurations (
     discord_role_name character varying(100)
 );
 
-ALTER TABLE public.role_configurations OWNER TO dscu;
+ALTER TABLE public.role_configurations OWNER TO postgres;
 
 CREATE SEQUENCE public.role_configurations_id_seq
     AS integer
@@ -754,7 +754,7 @@ CREATE SEQUENCE public.role_configurations_id_seq
     NO MAXVALUE
     CACHE 1;
 
-ALTER SEQUENCE public.role_configurations_id_seq OWNER TO dscu;
+ALTER SEQUENCE public.role_configurations_id_seq OWNER TO postgres;
 
 ALTER SEQUENCE public.role_configurations_id_seq OWNED BY public.role_configurations.id;
 
@@ -837,7 +837,10 @@ CREATE TABLE public.scw_locations (
     description text,
     photo_url text,
     raw_json jsonb,
-    updated_at timestamp with time zone DEFAULT now()
+    updated_at timestamp with time zone DEFAULT now(),
+    classification character varying(64),
+    radar_contact_type character varying(64),
+    amenities jsonb DEFAULT '[]'::jsonb
 );
 
 ALTER TABLE public.scw_locations OWNER TO postgres;
@@ -863,6 +866,30 @@ CREATE TABLE public.scw_manufacturers (
 
 ALTER TABLE public.scw_manufacturers OWNER TO postgres;
 
+CREATE TABLE public.scw_shipmatrix_vehicles (
+    shipmatrix_id integer NOT NULL,
+    chassis_id integer,
+    name character varying(255) NOT NULL,
+    slug character varying(255),
+    manufacturer_code character varying(16),
+    manufacturer_name character varying(128),
+    production_status character varying(32),
+    production_note character varying(128),
+    type character varying(64),
+    size_class character varying(32),
+    career character varying(64),
+    crew_min integer,
+    crew_max integer,
+    cargo_capacity numeric,
+    msrp numeric,
+    pledge_url text,
+    loaner_uuids jsonb,
+    raw_json jsonb,
+    updated_at timestamp with time zone DEFAULT now()
+);
+
+ALTER TABLE public.scw_shipmatrix_vehicles OWNER TO postgres;
+
 CREATE TABLE public.scw_vehicle_loaners (
     vehicle_uuid uuid NOT NULL,
     loaner_uuid uuid NOT NULL
@@ -872,7 +899,7 @@ ALTER TABLE public.scw_vehicle_loaners OWNER TO postgres;
 
 CREATE TABLE public.scw_vehicles (
     id integer NOT NULL,
-    uuid uuid NOT NULL,
+    uuid uuid,
     name character varying(255) NOT NULL,
     slug character varying(255),
     game_name character varying(255),
@@ -899,7 +926,10 @@ CREATE TABLE public.scw_vehicles (
     pledge_url text,
     photo_url text,
     raw_json jsonb,
-    updated_at timestamp with time zone DEFAULT now()
+    updated_at timestamp with time zone DEFAULT now(),
+    shipmatrix_id integer,
+    production_status character varying(32),
+    production_note character varying(128)
 );
 
 ALTER TABLE public.scw_vehicles OWNER TO postgres;
@@ -926,7 +956,7 @@ CREATE TABLE public.system_logs (
     created_at timestamp without time zone DEFAULT CURRENT_TIMESTAMP
 );
 
-ALTER TABLE public.system_logs OWNER TO dscu;
+ALTER TABLE public.system_logs OWNER TO postgres;
 
 CREATE SEQUENCE public.system_logs_id_seq
     AS integer
@@ -936,7 +966,7 @@ CREATE SEQUENCE public.system_logs_id_seq
     NO MAXVALUE
     CACHE 1;
 
-ALTER SEQUENCE public.system_logs_id_seq OWNER TO dscu;
+ALTER SEQUENCE public.system_logs_id_seq OWNER TO postgres;
 
 ALTER SEQUENCE public.system_logs_id_seq OWNED BY public.system_logs.id;
 
@@ -946,7 +976,7 @@ CREATE TABLE public.system_settings (
     updated_at timestamp without time zone DEFAULT CURRENT_TIMESTAMP
 );
 
-ALTER TABLE public.system_settings OWNER TO dscu;
+ALTER TABLE public.system_settings OWNER TO postgres;
 
 CREATE TABLE public.trade_prices (
     id integer NOT NULL,
@@ -955,7 +985,7 @@ CREATE TABLE public.trade_prices (
     auec integer
 );
 
-ALTER TABLE public.trade_prices OWNER TO dscu;
+ALTER TABLE public.trade_prices OWNER TO postgres;
 
 CREATE SEQUENCE public.trade_prices_id_seq
     AS integer
@@ -965,7 +995,7 @@ CREATE SEQUENCE public.trade_prices_id_seq
     NO MAXVALUE
     CACHE 1;
 
-ALTER SEQUENCE public.trade_prices_id_seq OWNER TO dscu;
+ALTER SEQUENCE public.trade_prices_id_seq OWNER TO postgres;
 
 ALTER SEQUENCE public.trade_prices_id_seq OWNED BY public.trade_prices.id;
 
@@ -974,7 +1004,7 @@ CREATE TABLE public.units_loadouts (
     role_id character varying(32) NOT NULL
 );
 
-ALTER TABLE public.units_loadouts OWNER TO dscu;
+ALTER TABLE public.units_loadouts OWNER TO postgres;
 
 CREATE TABLE public.user_credits (
     id bigint NOT NULL,
@@ -989,7 +1019,7 @@ CREATE TABLE public.user_credits (
     operation_id integer
 );
 
-ALTER TABLE public.user_credits OWNER TO dscu;
+ALTER TABLE public.user_credits OWNER TO postgres;
 
 CREATE SEQUENCE public.user_credits_id_seq
     START WITH 1
@@ -998,7 +1028,7 @@ CREATE SEQUENCE public.user_credits_id_seq
     NO MAXVALUE
     CACHE 1;
 
-ALTER SEQUENCE public.user_credits_id_seq OWNER TO dscu;
+ALTER SEQUENCE public.user_credits_id_seq OWNER TO postgres;
 
 ALTER SEQUENCE public.user_credits_id_seq OWNED BY public.user_credits.id;
 
@@ -1010,7 +1040,7 @@ CREATE TABLE public.user_sessions (
     expires_at timestamp without time zone NOT NULL
 );
 
-ALTER TABLE public.user_sessions OWNER TO dscu;
+ALTER TABLE public.user_sessions OWNER TO postgres;
 
 CREATE SEQUENCE public.user_sessions_id_seq
     AS integer
@@ -1020,7 +1050,7 @@ CREATE SEQUENCE public.user_sessions_id_seq
     NO MAXVALUE
     CACHE 1;
 
-ALTER SEQUENCE public.user_sessions_id_seq OWNER TO dscu;
+ALTER SEQUENCE public.user_sessions_id_seq OWNER TO postgres;
 
 ALTER SEQUENCE public.user_sessions_id_seq OWNED BY public.user_sessions.id;
 
@@ -1062,7 +1092,7 @@ CREATE TABLE public.users_vehicles (
     loaner_source_id integer
 );
 
-ALTER TABLE public.users_vehicles OWNER TO dscu;
+ALTER TABLE public.users_vehicles OWNER TO postgres;
 
 CREATE SEQUENCE public.users_vehicles_id_seq
     AS integer
@@ -1072,9 +1102,40 @@ CREATE SEQUENCE public.users_vehicles_id_seq
     NO MAXVALUE
     CACHE 1;
 
-ALTER SEQUENCE public.users_vehicles_id_seq OWNER TO dscu;
+ALTER SEQUENCE public.users_vehicles_id_seq OWNER TO postgres;
 
 ALTER SEQUENCE public.users_vehicles_id_seq OWNED BY public.users_vehicles.id;
+
+CREATE TABLE public.users_vehicles_selected_loadout (
+    user_vehicle_id integer NOT NULL,
+    loadout_id integer
+);
+
+ALTER TABLE public.users_vehicles_selected_loadout OWNER TO postgres;
+
+CREATE TABLE public.vehicle_loadouts (
+    id integer NOT NULL,
+    vehicle_id integer NOT NULL,
+    user_id integer NOT NULL,
+    name character varying(100) NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    erkul_url text DEFAULT ''::text NOT NULL
+);
+
+ALTER TABLE public.vehicle_loadouts OWNER TO postgres;
+
+CREATE SEQUENCE public.vehicle_loadouts_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+ALTER SEQUENCE public.vehicle_loadouts_id_seq OWNER TO postgres;
+
+ALTER SEQUENCE public.vehicle_loadouts_id_seq OWNED BY public.vehicle_loadouts.id;
 
 ALTER TABLE ONLY archive.db_backups ALTER COLUMN id SET DEFAULT nextval('archive.db_backups_id_seq'::regclass);
 
@@ -1131,6 +1192,8 @@ ALTER TABLE ONLY public.user_sessions ALTER COLUMN id SET DEFAULT nextval('publi
 ALTER TABLE ONLY public.users ALTER COLUMN id SET DEFAULT nextval('public.users_id_seq'::regclass);
 
 ALTER TABLE ONLY public.users_vehicles ALTER COLUMN id SET DEFAULT nextval('public.users_vehicles_id_seq'::regclass);
+
+ALTER TABLE ONLY public.vehicle_loadouts ALTER COLUMN id SET DEFAULT nextval('public.vehicle_loadouts_id_seq'::regclass);
 
 ALTER TABLE ONLY archive.db_backups
     ADD CONSTRAINT db_backups_pkey PRIMARY KEY (id);
@@ -1228,11 +1291,17 @@ ALTER TABLE ONLY public.scw_locations
 ALTER TABLE ONLY public.scw_manufacturers
     ADD CONSTRAINT scw_manufacturers_pkey PRIMARY KEY (code);
 
+ALTER TABLE ONLY public.scw_shipmatrix_vehicles
+    ADD CONSTRAINT scw_shipmatrix_vehicles_pkey PRIMARY KEY (shipmatrix_id);
+
 ALTER TABLE ONLY public.scw_vehicle_loaners
     ADD CONSTRAINT scw_vehicle_loaners_pkey PRIMARY KEY (vehicle_uuid, loaner_uuid);
 
 ALTER TABLE ONLY public.scw_vehicles
     ADD CONSTRAINT scw_vehicles_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.scw_vehicles
+    ADD CONSTRAINT scw_vehicles_shipmatrix_id_key UNIQUE (shipmatrix_id);
 
 ALTER TABLE ONLY public.scw_vehicles
     ADD CONSTRAINT scw_vehicles_uuid_key UNIQUE (uuid);
@@ -1269,6 +1338,15 @@ ALTER TABLE ONLY public.users
 
 ALTER TABLE ONLY public.users_vehicles
     ADD CONSTRAINT users_vehicles_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.users_vehicles_selected_loadout
+    ADD CONSTRAINT users_vehicles_selected_loadout_pkey PRIMARY KEY (user_vehicle_id);
+
+ALTER TABLE ONLY public.vehicle_loadouts
+    ADD CONSTRAINT vehicle_loadouts_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.vehicle_loadouts
+    ADD CONSTRAINT vehicle_loadouts_vehicle_id_user_id_name_key UNIQUE (vehicle_id, user_id, name);
 
 CREATE INDEX idx_archive_asset_logs_backup ON archive.archive_asset_logs USING btree (backup_id);
 
@@ -1346,15 +1424,23 @@ CREATE INDEX idx_user_credits_user_status ON public.user_credits USING btree (us
 
 CREATE INDEX idx_users_discord_id ON public.users USING btree (discord_id);
 
+CREATE INDEX idx_vehicle_loadouts_vehicle ON public.vehicle_loadouts USING btree (vehicle_id);
+
 CREATE INDEX scw_items_classification_idx ON public.scw_items USING btree (classification);
 
 CREATE INDEX scw_items_name_idx ON public.scw_items USING btree (name);
 
 CREATE INDEX scw_items_type_idx ON public.scw_items USING btree (type);
 
+CREATE INDEX scw_locations_amenities_idx ON public.scw_locations USING gin (amenities);
+
 CREATE INDEX scw_locations_name_idx ON public.scw_locations USING btree (name);
 
 CREATE INDEX scw_locations_type_idx ON public.scw_locations USING btree (type_name);
+
+CREATE INDEX scw_shipmatrix_vehicles_chassis_idx ON public.scw_shipmatrix_vehicles USING btree (chassis_id);
+
+CREATE INDEX scw_shipmatrix_vehicles_name_idx ON public.scw_shipmatrix_vehicles USING btree (name);
 
 CREATE TRIGGER trg_asset_logs_updated_at BEFORE UPDATE ON public.asset_logs FOR EACH ROW EXECUTE FUNCTION public.update_asset_log_timestamp();
 
@@ -1476,9 +1562,21 @@ ALTER TABLE ONLY public.user_sessions
 ALTER TABLE ONLY public.users_vehicles
     ADD CONSTRAINT users_vehicles_loaner_source_id_fkey FOREIGN KEY (loaner_source_id) REFERENCES public.users_vehicles(id) ON UPDATE CASCADE ON DELETE CASCADE;
 
+ALTER TABLE ONLY public.users_vehicles_selected_loadout
+    ADD CONSTRAINT users_vehicles_selected_loadout_loadout_id_fkey FOREIGN KEY (loadout_id) REFERENCES public.vehicle_loadouts(id) ON DELETE SET NULL;
+
+ALTER TABLE ONLY public.users_vehicles_selected_loadout
+    ADD CONSTRAINT users_vehicles_selected_loadout_user_vehicle_id_fkey FOREIGN KEY (user_vehicle_id) REFERENCES public.users_vehicles(id) ON UPDATE CASCADE ON DELETE CASCADE;
+
 ALTER TABLE ONLY public.users_vehicles
     ADD CONSTRAINT users_vehicles_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON UPDATE CASCADE ON DELETE CASCADE;
 
 ALTER TABLE ONLY public.users_vehicles
     ADD CONSTRAINT users_vehicles_vehicle_fkey FOREIGN KEY (vehicle) REFERENCES public.scw_vehicles(id);
+
+ALTER TABLE ONLY public.vehicle_loadouts
+    ADD CONSTRAINT vehicle_loadouts_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON UPDATE CASCADE ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.vehicle_loadouts
+    ADD CONSTRAINT vehicle_loadouts_vehicle_id_fkey FOREIGN KEY (vehicle_id) REFERENCES public.scw_vehicles(id) ON UPDATE CASCADE ON DELETE CASCADE;
 

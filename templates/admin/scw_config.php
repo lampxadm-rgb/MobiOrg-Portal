@@ -44,6 +44,9 @@
                     <button class="btn btn-outline-primary btn-sync" data-endpoint="vehicles">
                         <i class="bi bi-cloud-download"></i> <?= trans('admin_scw.sync_vehicles') ?>
                     </button>
+                    <button class="btn btn-outline-primary btn-sync" data-endpoint="ship_matrix_vehicles">
+                        <i class="bi bi-cloud-download"></i> <?= trans('admin_scw.sync_shipmatrix') ?>
+                    </button>
                     <button class="btn btn-outline-primary btn-sync" data-endpoint="items">
                         <i class="bi bi-cloud-download"></i> <?= trans('admin_scw.sync_items') ?>
                     </button>

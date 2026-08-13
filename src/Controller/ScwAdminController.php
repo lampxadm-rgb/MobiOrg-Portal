@@ -102,6 +102,23 @@ class ScwAdminController extends Controller
     }
 
     /**
+     * POST /admin/scw/sync-amenities — Sync amenities for landable locations only.
+     * Fetches detail pages for ~50 landable locations (LandingZone, Manmade, Outpost).
+     * Returns JSON.
+     */
+    public function syncAmenities(): void
+    {
+        @set_time_limit(300);
+
+        try {
+            $result = $this->scwService->syncLocationAmenities();
+            $this->jsonResponse(['success' => true, 'message' => $result['message']]);
+        } catch (\Exception $e) {
+            $this->jsonResponse(['success' => false, 'message' => $e->getMessage()]);
+        }
+    }
+
+    /**
      * POST /admin/scw/propagate — Propagate SCW data to all active containers.
      * Returns JSON with per-org results.
      */

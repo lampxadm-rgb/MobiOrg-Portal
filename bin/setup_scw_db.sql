@@ -14,9 +14,11 @@
 -- =============================================================================
 
 -- 1. scw_vehicles — ships, ground vehicles, power suits
+--    uuid is nullable: concept vehicles from ship-matrix have no UUID
+--    shipmatrix_id cross-references the /ship-matrix/vehicles endpoint
 CREATE TABLE public.scw_vehicles (
     id              SERIAL PRIMARY KEY,
-    uuid            UUID NOT NULL UNIQUE,
+    uuid            UUID UNIQUE,
     name            VARCHAR(255) NOT NULL,
     slug            VARCHAR(255),
     game_name       VARCHAR(255),
@@ -43,8 +45,39 @@ CREATE TABLE public.scw_vehicles (
     pledge_url      TEXT,
     photo_url       TEXT,
     raw_json        JSONB,
+    shipmatrix_id   INTEGER UNIQUE,
+    production_status VARCHAR(32),
+    production_note VARCHAR(128),
     updated_at      TIMESTAMPTZ DEFAULT NOW()
 );
+
+-- 1b. scw_shipmatrix_vehicles — raw data from /api/ship-matrix/vehicles
+--     Includes concept/in-concept vehicles NOT in /api/vehicles.
+--     No UUID (uses integer id). loaner_uuids reference /vehicles UUIDs.
+CREATE TABLE public.scw_shipmatrix_vehicles (
+    shipmatrix_id      INTEGER PRIMARY KEY,
+    chassis_id         INTEGER,
+    name               VARCHAR(255) NOT NULL,
+    slug               VARCHAR(255),
+    manufacturer_code  VARCHAR(16),
+    manufacturer_name  VARCHAR(128),
+    production_status  VARCHAR(32),
+    production_note    VARCHAR(128),
+    type               VARCHAR(64),
+    size_class         VARCHAR(32),
+    career             VARCHAR(64),
+    crew_min           INTEGER,
+    crew_max           INTEGER,
+    cargo_capacity     NUMERIC,
+    msrp               NUMERIC,
+    pledge_url         TEXT,
+    loaner_uuids       JSONB,
+    raw_json           JSONB,
+    updated_at         TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE INDEX scw_shipmatrix_vehicles_name_idx ON public.scw_shipmatrix_vehicles (name);
+CREATE INDEX scw_shipmatrix_vehicles_chassis_idx ON public.scw_shipmatrix_vehicles (chassis_id);
 
 -- 2. scw_items — all game items (weapons, armor, components, consumables)
 CREATE TABLE public.scw_items (
@@ -98,18 +131,22 @@ CREATE TABLE public.scw_locations (
     name            VARCHAR(255) NOT NULL,
     slug            VARCHAR(255),
     type_name       VARCHAR(64),
+    classification  VARCHAR(64),
     parent_name     VARCHAR(128),
     parent_type     VARCHAR(64),
     star_system_name VARCHAR(128),
     designation     VARCHAR(255),
     description     TEXT,
     photo_url       TEXT,
+    radar_contact_type VARCHAR(64),
+    amenities       JSONB DEFAULT '[]'::jsonb,
     raw_json        JSONB,
     updated_at      TIMESTAMPTZ DEFAULT NOW()
 );
 
 CREATE INDEX scw_locations_name_idx ON public.scw_locations (name);
 CREATE INDEX scw_locations_type_idx ON public.scw_locations (type_name);
+CREATE INDEX scw_locations_amenities_idx ON public.scw_locations USING GIN (amenities);
 
 -- 5. scw_manufacturers
 CREATE TABLE public.scw_manufacturers (

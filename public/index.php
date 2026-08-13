@@ -249,11 +249,12 @@ $routes = [
     'GET /bot/rebuild-status'   => [\App\Controller\BotController::class, 'rebuildStatus'],
 
     // --- SCW (Star Citizen Wiki) DATA MANAGEMENT (portal admin only) ---
-    'GET /admin/scw'            => [\App\Controller\ScwAdminController::class, 'index'],
-    'POST /admin/scw/sync'      => [\App\Controller\ScwAdminController::class, 'sync'],
-    'POST /admin/scw/sync-all'  => [\App\Controller\ScwAdminController::class, 'syncAll'],
-    'POST /admin/scw/propagate' => [\App\Controller\ScwAdminController::class, 'propagate'],
-    'GET /admin/scw/status'     => [\App\Controller\ScwAdminController::class, 'status'],
+    'GET /admin/scw'              => [\App\Controller\ScwAdminController::class, 'index'],
+    'POST /admin/scw/sync'        => [\App\Controller\ScwAdminController::class, 'sync'],
+    'POST /admin/scw/sync-all'    => [\App\Controller\ScwAdminController::class, 'syncAll'],
+    'POST /admin/scw/sync-amenities' => [\App\Controller\ScwAdminController::class, 'syncAmenities'],
+    'POST /admin/scw/propagate'   => [\App\Controller\ScwAdminController::class, 'propagate'],
+    'GET /admin/scw/status'       => [\App\Controller\ScwAdminController::class, 'status'],
 
     // --- BASE IMAGE MANAGEMENT (portal admin only) ---
     'GET /admin/image'                => [\App\Controller\ImageAdminController::class, 'index'],

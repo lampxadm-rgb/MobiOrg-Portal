@@ -135,6 +135,11 @@ BEGIN { skip = 0 }
     prev_blank = 1
     next
 }
+# Replace OWNER TO dscu with OWNER TO postgres.
+# dscu is the dev DB user; containers use dsc_{slug} (created by entrypoint.sh).
+# All objects owned by postgres (superuser); apply_least_privilege_grants()
+# handles granting DML to dsc_{slug} and transferring 14 wipe table ownership.
+/OWNER TO dscu/ { sub(/OWNER TO dscu/, "OWNER TO postgres") }
 { prev_blank = 0; created_anything = 1; print }
 ' "$DUMP_FILE" > "$OUTPUT"
 

@@ -231,12 +231,15 @@ CREATE TABLE IF NOT EXISTS public.scw_locations (
     name character varying(255) NOT NULL,
     slug character varying(255),
     type_name character varying(64),
+    classification character varying(64),
     parent_name character varying(128),
     parent_type character varying(64),
     star_system_name character varying(128),
     designation character varying(255),
     description text,
     photo_url text,
+    radar_contact_type character varying(64),
+    amenities jsonb DEFAULT '[]'::jsonb,
     raw_json jsonb,
     updated_at timestamp with time zone DEFAULT now()
 );
@@ -311,6 +314,13 @@ CREATE INDEX IF NOT EXISTS scw_items_type_idx ON public.scw_items USING btree (t
 CREATE INDEX IF NOT EXISTS scw_locations_name_idx ON public.scw_locations USING btree (name);
 CREATE INDEX IF NOT EXISTS scw_locations_type_idx ON public.scw_locations USING btree (type_name);
 
+-- scw_locations: add amenities/classification/radar_contact_type columns (2026-08-13)
+-- Needed for context-aware location filtering (events=Hangar, assets=Commodity Trading)
+ALTER TABLE public.scw_locations ADD COLUMN IF NOT EXISTS classification VARCHAR(64);
+ALTER TABLE public.scw_locations ADD COLUMN IF NOT EXISTS radar_contact_type VARCHAR(64);
+ALTER TABLE public.scw_locations ADD COLUMN IF NOT EXISTS amenities JSONB DEFAULT '[]'::jsonb;
+CREATE INDEX IF NOT EXISTS scw_locations_amenities_idx ON public.scw_locations USING GIN (amenities);
+
 -- scw_meta — key-value store for SCW sync metadata (version-gated sync)
 CREATE TABLE IF NOT EXISTS public.scw_meta (
     key         VARCHAR(64) PRIMARY KEY,
@@ -335,3 +345,99 @@ BEGIN
             FOREIGN KEY (vehicle) REFERENCES public.scw_vehicles(id);
     END IF;
 END $$;
+
+-- ===========================================================================
+-- Ship-Matrix sync: concept vehicles + production status
+-- ===========================================================================
+-- Makes scw_vehicles.uuid nullable (concept vehicles from ship-matrix have no UUID)
+-- Adds shipmatrix_id, production_status, production_note columns
+-- Creates scw_shipmatrix_vehicles table for raw ship-matrix data
+
+ALTER TABLE public.scw_vehicles ALTER COLUMN uuid DROP NOT NULL;
+
+ALTER TABLE public.scw_vehicles ADD COLUMN IF NOT EXISTS shipmatrix_id INTEGER;
+ALTER TABLE public.scw_vehicles ADD COLUMN IF NOT EXISTS production_status VARCHAR(32);
+ALTER TABLE public.scw_vehicles ADD COLUMN IF NOT EXISTS production_note VARCHAR(128);
+
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'scw_vehicles_shipmatrix_id_key') THEN
+        ALTER TABLE public.scw_vehicles ADD CONSTRAINT scw_vehicles_shipmatrix_id_key UNIQUE (shipmatrix_id);
+    END IF;
+END $$;
+
+CREATE TABLE IF NOT EXISTS public.scw_shipmatrix_vehicles (
+    shipmatrix_id      INTEGER PRIMARY KEY,
+    chassis_id         INTEGER,
+    name               VARCHAR(255) NOT NULL,
+    slug               VARCHAR(255),
+    manufacturer_code  VARCHAR(16),
+    manufacturer_name  VARCHAR(128),
+    production_status  VARCHAR(32),
+    production_note    VARCHAR(128),
+    type               VARCHAR(64),
+    size_class         VARCHAR(32),
+    career             VARCHAR(64),
+    crew_min           INTEGER,
+    crew_max           INTEGER,
+    cargo_capacity     NUMERIC,
+    msrp               NUMERIC,
+    pledge_url         TEXT,
+    loaner_uuids       JSONB,
+    raw_json           JSONB,
+    updated_at         TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS scw_shipmatrix_vehicles_name_idx
+    ON public.scw_shipmatrix_vehicles (name);
+CREATE INDEX IF NOT EXISTS scw_shipmatrix_vehicles_chassis_idx
+    ON public.scw_shipmatrix_vehicles (chassis_id);
+
+-- ---------------------------------------------------------------------------
+-- Vehicle Loadout Library (Erkul.games URL model)
+-- Lets users save/share Erkul DPS Calculator URLs as named loadouts per
+-- vehicle model, and select one per user-vehicle instance.
+-- See migration/vehicle_loadouts.sql + migration/vehicle_loadouts_erkul.sql.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS vehicle_loadouts (
+    id          SERIAL PRIMARY KEY,
+    vehicle_id  INTEGER NOT NULL REFERENCES scw_vehicles (id) ON DELETE CASCADE ON UPDATE CASCADE,
+    user_id     INTEGER NOT NULL REFERENCES users (id)      ON DELETE CASCADE ON UPDATE CASCADE,
+    name        VARCHAR(100) NOT NULL,
+    erkul_url   TEXT         NOT NULL DEFAULT '',
+    created_at  TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+    updated_at  TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+    UNIQUE (vehicle_id, user_id, name)
+);
+
+CREATE INDEX IF NOT EXISTS idx_vehicle_loadouts_vehicle
+    ON vehicle_loadouts (vehicle_id);
+
+CREATE TABLE IF NOT EXISTS users_vehicles_selected_loadout (
+    user_vehicle_id INTEGER NOT NULL REFERENCES users_vehicles (id) ON DELETE CASCADE ON UPDATE CASCADE,
+    loadout_id      INTEGER     REFERENCES vehicle_loadouts (id)    ON DELETE SET NULL,
+    PRIMARY KEY (user_vehicle_id)
+);
+
+-- Migrate existing containers: replace overrides JSONB column with erkul_url.
+-- Safe for fresh containers (column already created above with erkul_url).
+-- For containers that have the old overrides column, this drops it and adds
+-- the new erkul_url column. Existing override data is lost (system replaced).
+ALTER TABLE vehicle_loadouts DROP COLUMN IF EXISTS overrides;
+
+-- =========================================================================
+-- Location type migration (2026-08-13)
+-- Simplify LocationType enum from 3 values (city/station/outpost) to 2
+-- (landing_zone/outpost). 'city' and 'station' both become 'landing_zone'.
+-- Affects: discord_events, discord_event_assignments, assets.
+-- Idempotent — safe to run multiple times.
+-- =========================================================================
+
+-- Widen discord_event_assignments.location_type from VARCHAR(10) to VARCHAR(50)
+-- to accommodate 'landing_zone' (12 chars).
+ALTER TABLE discord_event_assignments ALTER COLUMN location_type TYPE VARCHAR(50);
+
+UPDATE discord_events SET location_type = 'landing_zone' WHERE location_type IN ('city', 'station');
+UPDATE discord_event_assignments SET location_type = 'landing_zone' WHERE location_type IN ('city', 'station');
+UPDATE assets SET location_type = 'landing_zone' WHERE location_type IN ('city', 'station');
+ALTER TABLE vehicle_loadouts ADD COLUMN IF NOT EXISTS erkul_url TEXT NOT NULL DEFAULT '';
