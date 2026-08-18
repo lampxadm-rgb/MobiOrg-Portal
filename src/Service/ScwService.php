@@ -29,6 +29,68 @@ class ScwService
     /** Page size for paginated wiki endpoints */
     private const PAGE_SIZE = 100;
 
+    /**
+     * Item types to fetch from the SCW API (filter[type] parameter).
+     *
+     * Only these types are downloaded and stored in scw_items. All other
+     * types (doors, HUDs, special objects, ship plating, etc.) are excluded
+     * at the API level to drastically reduce the number of rows fetched,
+     * stored, and propagated to containers.
+     *
+     * FPS armor is covered by the Char_Armor_* types (Helmet, Backpack,
+     * Undersuit, Arms, Legs, Torso) — NOT by 'Armor' which is ship armor.
+     *
+     * After a filtered sync, stale rows from previous unfiltered syncs are
+     * cleaned up via DELETE FROM scw_items WHERE type IS NOT NULL AND
+     * type NOT IN (this list).
+     */
+    private const ITEM_FILTER_TYPES = [
+        'ExternalFuelTank',
+        'Missile',
+        'QuantumDrive',
+        'Char_Armor_Helmet',
+        'Char_Armor_Backpack',
+        'WeaponAttachment',
+        //'WeaponDefensive',
+        'Battery',
+        'Cooler',
+        //'Turret',
+        'EMP',
+        'Gadget',
+        'Char_Armor_Undersuit',
+        'Radar',
+        'Bomb',
+        'Paints',
+        'JumpDrive',
+        'InventoryContainer',
+        'Char_Armor_Arms',
+        'Grenade',
+        'Char_Clothing_Hands',
+        'Char_Clothing_Feet',
+        'Char_Clothing_Legs',
+        'Char_Clothing_Torso_1',
+        'Char_Clothing_Torso_0',
+        'Char_Accessory_Eyes',
+        'Char_Armor_Legs',
+        'Currency',
+        'WeaponGun',
+        'TowingBeam',
+        'Misc',
+        'WeaponMining',
+        'MobiGlas',
+        'WeaponPersonal',
+        'QuantumInterdictionGenerator',
+        'Char_Armor_Torso',
+        'Shield',
+        'Container',
+        'RemovableChip',
+        'Char_Clothing_Hat',
+        'LifeSupportGenerator',
+        'PowerPlant',
+        'Crafter',
+        'SyntheticMaterials',
+    ];
+
     private PDO $scwDb;
     private ?OrgService $orgService = null;
 
@@ -54,6 +116,7 @@ class ScwService
             'table' => 'scw_items',
             'path'  => '/items',
             'paginate' => true,
+            'filter_types' => true, // append filter[type]=ITEM_FILTER_TYPES to URL
         ],
         'commodities' => [
             'table' => 'scw_commodities',
@@ -120,10 +183,18 @@ class ScwService
         $config = $this->endpoints[$endpointKey];
         $imported = 0;
 
+        // Build the query string for the API request.
+        // For the items endpoint, append filter[type]=... to reduce the
+        // number of rows fetched from the SCW API.
+        $queryString = 'page[number]=' . '%d' . '&page[size]=' . self::PAGE_SIZE;
+        if (!empty($config['filter_types'])) {
+            $queryString .= '&filter[type]=' . implode(',', self::ITEM_FILTER_TYPES);
+        }
+
         if (!empty($config['paginate'])) {
             $page = 1;
             do {
-                $url = self::API_BASE . $config['path'] . '?page[number]=' . $page . '&page[size]=' . self::PAGE_SIZE;
+                $url = self::API_BASE . $config['path'] . '?' . sprintf($queryString, $page);
                 $fetched = $this->fetchAndUpsert($url, $config['table'], $endpointKey);
                 $imported += $fetched['imported'];
 
@@ -140,6 +211,79 @@ class ScwService
         // been created by earlier syncs (before the name-based dedup was added).
         if ($endpointKey === 'vehicles') {
             $this->dedupVehiclesByName();
+        }
+
+        // After syncing items with a type filter, delete stale rows from
+        // previous unfiltered syncs that are no longer in the filtered set.
+        // The upsert only adds/updates — it never removes rows, so types
+        // excluded by the filter would persist forever without this cleanup.
+        if ($endpointKey === 'items' && !empty($config['filter_types'])) {
+            $deleted = $this->cleanupStaleItems($this->scwDb);
+            if ($deleted > 0) {
+                error_log(sprintf(
+                    '[SCW] Cleaned %d stale item rows (types not in filter list) from portal scw_db',
+                    $deleted
+                ));
+            }
+
+            // Remove non-game items: world objects with required_tags=["NOPE"],
+            // placeholder items with mass=0.
+            $nonGameDeleted = $this->cleanupNonGameItems($this->scwDb);
+            if ($nonGameDeleted > 0) {
+                error_log(sprintf(
+                    '[SCW] Cleaned %d non-game item rows (NOPE tags, mass=0) from portal scw_db',
+                    $nonGameDeleted
+                ));
+            }
+
+            // Deduplicate items by name: the SCW API returns multiple rows for
+            // the same display name (color/skin variants, module configs). Keep
+            // the row with the most data and redirect assets.reference_id FKs.
+            $itemDedupDeleted = $this->dedupItemsByName($this->scwDb);
+            if ($itemDedupDeleted > 0) {
+                error_log(sprintf(
+                    '[SCW] Deduplicated %d item rows by name from portal scw_db',
+                    $itemDedupDeleted
+                ));
+            }
+        }
+
+        // After syncing commodities, clean up placeholder/non-tradeable entries
+        // and deduplicate by name. The commodities endpoint has no API-level
+        // filter — all ~206 rows are fetched. We remove only:
+        //   1. Placeholder commodities (description = '<= PLACEHOLDER =>')
+        //   2. Non-tradeable commodities (box_sizes_scu = [])
+        // Then deduplicate by name (keep the row with the most data in raw_json).
+        // All commodity groups are kept — ProcessedGoods, Food, Vice, etc. are
+        // legitimate Star Citizen trade goods (Maze, Altruciatoxin, RMC, etc.).
+        if ($endpointKey === 'commodities') {
+            $commDeleted = $this->cleanupCommodities($this->scwDb);
+            if ($commDeleted > 0) {
+                error_log(sprintf(
+                    '[SCW] Cleaned %d non-game commodity rows (placeholders, non-tradeable) from portal scw_db',
+                    $commDeleted
+                ));
+            }
+
+            $dedupDeleted = $this->dedupCommoditiesByName($this->scwDb);
+            if ($dedupDeleted > 0) {
+                error_log(sprintf(
+                    '[SCW] Deduplicated %d commodity rows by name from portal scw_db',
+                    $dedupDeleted
+                ));
+            }
+
+            // Cross-ref: remove Misc-type items that share a name with a
+            // commodity (Janalite, Aphorite, Altruciatoxin, etc.). The commodity
+            // representation is canonical for the asset dropdown. Must run
+            // AFTER commodity cleanup/dedup so the commodity table is clean.
+            $crossRefDeleted = $this->cleanupNonGameItems($this->scwDb);
+            if ($crossRefDeleted > 0) {
+                error_log(sprintf(
+                    '[SCW] Removed %d Misc items with commodity counterpart from portal scw_db',
+                    $crossRefDeleted
+                ));
+            }
         }
 
         return ['imported' => $imported, 'message' => sprintf(trans('admin_scw.import_success'), $imported)];
@@ -1093,6 +1237,78 @@ class ScwService
             $errors[] = 'dedup_vehicles: ' . $e->getMessage();
         }
 
+        // Clean up stale scw_items rows from previous unfiltered syncs.
+        // The upsert propagation only adds/updates — it never removes rows,
+        // so types excluded by the API filter would persist in the container
+        // DB without this cleanup.
+        try {
+            $cleanupSql = $this->buildStaleItemsCleanupSql();
+            $cleanupResult = $this->dockerExecPsql($containerName, $dbName, $cleanupSql);
+            if (!$cleanupResult['success'] && $cleanupResult['output'] !== '') {
+                $errors[] = 'cleanup_items: ' . $cleanupResult['output'];
+            }
+        } catch (Exception $e) {
+            $errors[] = 'cleanup_items: ' . $e->getMessage();
+        }
+
+        // Remove non-game items: world objects with required_tags=["NOPE"],
+        // placeholder items with mass=0.
+        try {
+            $nonGameSql = $this->buildNonGameItemsCleanupSql();
+            $nonGameResult = $this->dockerExecPsql($containerName, $dbName, $nonGameSql);
+            if (!$nonGameResult['success'] && $nonGameResult['output'] !== '') {
+                $errors[] = 'cleanup_non_game_items: ' . $nonGameResult['output'];
+            }
+        } catch (Exception $e) {
+            $errors[] = 'cleanup_non_game_items: ' . $e->getMessage();
+        }
+
+        // Deduplicate items by name: collapse color/skin variants, module configs.
+        // Redirects assets.reference_id FKs to the keeper before deleting victims.
+        try {
+            $itemDedupSql = $this->buildItemDedupSql();
+            $itemDedupResult = $this->dockerExecPsql($containerName, $dbName, $itemDedupSql);
+            if (!$itemDedupResult['success'] && $itemDedupResult['output'] !== '') {
+                $errors[] = 'dedup_items: ' . $itemDedupResult['output'];
+            }
+        } catch (Exception $e) {
+            $errors[] = 'dedup_items: ' . $e->getMessage();
+        }
+
+        // Clean up placeholder/non-tradeable commodities.
+        try {
+            $commSql = $this->buildCommodityCleanupSql();
+            $commResult = $this->dockerExecPsql($containerName, $dbName, $commSql);
+            if (!$commResult['success'] && $commResult['output'] !== '') {
+                $errors[] = 'cleanup_commodities: ' . $commResult['output'];
+            }
+        } catch (Exception $e) {
+            $errors[] = 'cleanup_commodities: ' . $e->getMessage();
+        }
+
+        // Deduplicate commodities by name (keep the row with the most data).
+        try {
+            $commDedupSql = $this->buildCommodityDedupSql();
+            $commDedupResult = $this->dockerExecPsql($containerName, $dbName, $commDedupSql);
+            if (!$commDedupResult['success'] && $commDedupResult['output'] !== '') {
+                $errors[] = 'dedup_commodities: ' . $commDedupResult['output'];
+            }
+        } catch (Exception $e) {
+            $errors[] = 'dedup_commodities: ' . $e->getMessage();
+        }
+
+        // Cross-ref: remove Misc-type items that share a name with a commodity.
+        // Must run AFTER commodity cleanup/dedup so the commodity table is clean.
+        try {
+            $crossRefSql = $this->buildNonGameItemsCleanupSql();
+            $crossRefResult = $this->dockerExecPsql($containerName, $dbName, $crossRefSql);
+            if (!$crossRefResult['success'] && $crossRefResult['output'] !== '') {
+                $errors[] = 'cross_ref_items_commodities: ' . $crossRefResult['output'];
+            }
+        } catch (Exception $e) {
+            $errors[] = 'cross_ref_items_commodities: ' . $e->getMessage();
+        }
+
         if (empty($errors)) {
             return [
                 'success' => true,
@@ -1150,6 +1366,13 @@ class ScwService
                     $tablesPropagated++;
                 }
             } catch (\Throwable $e) {
+                // Rollback any aborted transaction to prevent cascade 25P02
+                // errors on subsequent tables sharing this PDO connection.
+                try {
+                    $targetDb->rollback();
+                } catch (\Throwable $rbErr) {
+                    // Ignore rollback errors — connection may not be in a transaction
+                }
                 $errors[] = "{$table}: " . $e->getMessage();
             }
         }
@@ -1164,6 +1387,95 @@ class ScwService
             $this->deduplicateVehiclesInTarget($targetDb);
         } catch (\Throwable $e) {
             $errors[] = 'dedup_vehicles: ' . $e->getMessage();
+        }
+
+        // Clean up stale scw_items rows from previous unfiltered syncs.
+        // Same rationale as propagateToContainer() — the upsert never
+        // removes rows, so old types must be explicitly deleted.
+        try {
+            $deleted = $this->cleanupStaleItems($targetDb);
+            if ($deleted > 0) {
+                error_log(sprintf(
+                    '[SCW] Cleaned %d stale item rows from %s database',
+                    $deleted,
+                    $label
+                ));
+            }
+        } catch (\Throwable $e) {
+            $errors[] = 'cleanup_items: ' . $e->getMessage();
+        }
+
+        // Remove non-game items: world objects with required_tags=["NOPE"],
+        // placeholder items with mass=0.
+        try {
+            $nonGameDeleted = $this->cleanupNonGameItems($targetDb);
+            if ($nonGameDeleted > 0) {
+                error_log(sprintf(
+                    '[SCW] Cleaned %d non-game item rows from %s database',
+                    $nonGameDeleted,
+                    $label
+                ));
+            }
+        } catch (\Throwable $e) {
+            $errors[] = 'cleanup_non_game_items: ' . $e->getMessage();
+        }
+
+        // Deduplicate items by name: collapse color/skin variants, module configs.
+        // Redirects assets.reference_id FKs to the keeper before deleting victims.
+        try {
+            $itemDedupDeleted = $this->dedupItemsByName($targetDb);
+            if ($itemDedupDeleted > 0) {
+                error_log(sprintf(
+                    '[SCW] Deduplicated %d item rows by name from %s database',
+                    $itemDedupDeleted,
+                    $label
+                ));
+            }
+        } catch (\Throwable $e) {
+            $errors[] = 'dedup_items: ' . $e->getMessage();
+        }
+
+        // Clean up placeholder/non-tradeable commodities.
+        try {
+            $commDeleted = $this->cleanupCommodities($targetDb);
+            if ($commDeleted > 0) {
+                error_log(sprintf(
+                    '[SCW] Cleaned %d non-game commodity rows from %s database',
+                    $commDeleted,
+                    $label
+                ));
+            }
+        } catch (\Throwable $e) {
+            $errors[] = 'cleanup_commodities: ' . $e->getMessage();
+        }
+
+        // Deduplicate commodities by name (keep the row with the most data).
+        try {
+            $commDedupDeleted = $this->dedupCommoditiesByName($targetDb);
+            if ($commDedupDeleted > 0) {
+                error_log(sprintf(
+                    '[SCW] Deduplicated %d commodity rows by name from %s database',
+                    $commDedupDeleted,
+                    $label
+                ));
+            }
+        } catch (\Throwable $e) {
+            $errors[] = 'dedup_commodities: ' . $e->getMessage();
+        }
+
+        // Cross-ref: remove Misc-type items that share a name with a commodity.
+        // Must run AFTER commodity cleanup/dedup so the commodity table is clean.
+        try {
+            $crossRefDeleted = $this->cleanupNonGameItems($targetDb);
+            if ($crossRefDeleted > 0) {
+                error_log(sprintf(
+                    '[SCW] Removed %d Misc items with commodity counterpart from %s database',
+                    $crossRefDeleted,
+                    $label
+                ));
+            }
+        } catch (\Throwable $e) {
+            $errors[] = 'cross_ref_items_commodities: ' . $e->getMessage();
         }
 
         if (empty($errors)) {
@@ -1290,17 +1602,40 @@ class ScwService
 
         // For scw_vehicles: DELETE stub rows first — lightweight query selecting
         // only shipmatrix_id + uuid (much smaller than the full row set).
+        //
+        // Stubs without FK references are deleted directly. Stubs WITH FK
+        // references (users_vehicles or vehicle_loadouts) cannot be deleted
+        // without violating the FK — instead, their shipmatrix_id is set to
+        // NULL so the unique constraint (scw_vehicles_shipmatrix_id_key) is
+        // not violated when the real row (same shipmatrix_id, non-null uuid)
+        // is inserted. The dedup script (run after propagation) handles FK
+        // redirection and eventual stub deletion.
         if ($useDualConflict) {
             $stubStmt = $this->scwDb->prepare(
                 "SELECT shipmatrix_id, uuid FROM \"$table\" WHERE uuid IS NOT NULL AND shipmatrix_id IS NOT NULL"
             );
             $stubStmt->execute();
             while ($stubRow = $stubStmt->fetch(PDO::FETCH_ASSOC)) {
+                $smId = $this->formatSqlValue($stubRow['shipmatrix_id'], 'integer');
+                $uuid = $this->formatSqlValue($stubRow['uuid'], 'uuid');
+                // Delete stubs without FK references
                 fwrite($fh, sprintf(
-                    'DELETE FROM "%s" WHERE "shipmatrix_id" = %s AND "uuid" IS DISTINCT FROM %s;' . "\n",
+                    'DELETE FROM "%s" WHERE "shipmatrix_id" = %s AND "uuid" IS DISTINCT FROM %s'
+                    . ' AND NOT EXISTS (SELECT 1 FROM users_vehicles uv WHERE uv.vehicle = "%1$s".id)'
+                    . ' AND NOT EXISTS (SELECT 1 FROM vehicle_loadouts vl WHERE vl.vehicle_id = "%1$s".id);' . "\n",
                     $table,
-                    $this->formatSqlValue($stubRow['shipmatrix_id'], 'integer'),
-                    $this->formatSqlValue($stubRow['uuid'], 'uuid')
+                    $smId,
+                    $uuid
+                ));
+                // For stubs WITH FK references: null out shipmatrix_id to
+                // avoid unique constraint violation when the real row inserts.
+                fwrite($fh, sprintf(
+                    'UPDATE "%s" SET "shipmatrix_id" = NULL WHERE "shipmatrix_id" = %s AND "uuid" IS DISTINCT FROM %s'
+                    . ' AND (EXISTS (SELECT 1 FROM users_vehicles uv WHERE uv.vehicle = "%1$s".id)'
+                    . ' OR EXISTS (SELECT 1 FROM vehicle_loadouts vl WHERE vl.vehicle_id = "%1$s".id));' . "\n",
+                    $table,
+                    $smId,
+                    $uuid
                 ));
             }
             $stubStmt->closeCursor();
@@ -1650,6 +1985,489 @@ SQL;
         );
 
         return $this->executeCommand($execCmd);
+    }
+
+    /**
+     * Build the SQL DELETE statement for removing stale scw_items rows
+     * whose type is not in the ITEM_FILTER_TYPES list.
+     *
+     * Rows with type = NULL are preserved (defensive — we don't want to
+     * delete items with missing type data that might be legitimate).
+     *
+     * @return string SQL statement (DELETE FROM scw_items WHERE ...)
+     */
+    private function buildStaleItemsCleanupSql(): string
+    {
+        $placeholders = [];
+        foreach (self::ITEM_FILTER_TYPES as $type) {
+            $placeholders[] = $this->scwDb->quote($type);
+        }
+        $inList = implode(',', $placeholders);
+
+        return "DELETE FROM scw_items WHERE type IS NOT NULL AND type NOT IN ({$inList});";
+    }
+
+    /**
+     * Execute the stale scw_items cleanup against a PDO connection.
+     *
+     * Works with both the portal scw_db ($this->scwDb) and target databases
+     * (container DBs via PDO, dev site via propagateToDirectDb).
+     *
+     * @param PDO $db Target database connection
+     * @return int Number of rows deleted
+     */
+    private function cleanupStaleItems(PDO $db): int
+    {
+        $placeholders = [];
+        foreach (self::ITEM_FILTER_TYPES as $type) {
+            $placeholders[] = $db->quote($type);
+        }
+        $inList = implode(',', $placeholders);
+
+        $stmt = $db->exec("DELETE FROM scw_items WHERE type IS NOT NULL AND type NOT IN ({$inList})");
+        return $stmt !== false ? (int)$stmt : 0;
+    }
+
+    /**
+     * Remove non-game items from scw_items that are not real player-usable
+     * items. Three criteria:
+     *
+     *   1. `required_tags` contains `"NOPE"` — the SCW API uses this tag to
+     *      mark items that should never be available to players (turrets,
+     *      world-placement objects, encounter-specific variants).
+     *      The field is stored in `raw_json` JSONB only — there is no
+     *      dedicated column.
+     *
+     *   2. `mass = 0` — real Star Citizen items always have non-zero mass.
+     *      Items with explicitly zero mass are placeholders or world objects
+     *      that have no physical presence in the player inventory. Items with
+     *      `mass = NULL` (missing data) are preserved — only `mass = 0` is
+     *      deleted.
+     *
+     *   3. `shops = []` AND no player-usable classification — the SCW API
+     *      never populates the shops array for world/mission items (Books,
+     *      Datapads, CryoPods, vehicle modules like Turret, posters, plushies,
+     *      ore pods, etc.). These items have either no classification at all
+     *      (NULL or empty string) or `Ship.Container.Cargo` (vehicle mining
+     *      pods and Cyclone modules parts that are not player-usable
+     *   1. `required_tags` contains `"NOPE"` — the SCW API uses this tag to
+     *      mark items that should never be available to players (turrets,
+     *      world-placement objects, encounter-specific variants).
+     *      The field is stored in `raw_json` JSONB only.
+     *
+     *   2. `mass = 0` — real Star Citizen items always have non-zero mass.
+     *      Items with explicitly zero mass are placeholders or world objects.
+     *      Items with `mass = NULL` (missing data) are preserved.
+     *
+     * Note: the previous v1 filter also removed items with `shops=[]` and
+     * no `FPS.*`/`Ship.*` classification. This was too aggressive — it
+     * removed legitimate carryable items (Altruciatoxin, mission rewards,
+     * FPS consumables) that have `classification=NULL`. The broad
+     * classification filter has been removed in favor of name-based
+     * deduplication ({@see dedupItemsByName()}) which collapses duplicate
+     * entries without removing legitimate unique items.
+     *
+     * Works on any PDO connection (portal scw_db or container DB).
+     *
+     * @param PDO $db Target database connection
+     * @return int Total number of rows deleted
+     */
+    private function cleanupNonGameItems(PDO $db): int
+    {
+        $deleted = 0;
+
+        // 1. Items with required_tags containing "NOPE" — non-player items.
+        $stmt = $db->exec(
+            'DELETE FROM scw_items WHERE raw_json->\'required_tags\' @> \'"NOPE"\'::jsonb'
+        );
+        if ($stmt !== false) {
+            $deleted += (int)$stmt;
+        }
+
+        // 2. Items with mass = 0 — placeholder/world objects.
+        $stmt = $db->exec('DELETE FROM scw_items WHERE mass = 0');
+        if ($stmt !== false) {
+            $deleted += (int)$stmt;
+        }
+
+        // 3. Misc-type items that are also commodities — harvestable/mineable
+        //    raw materials (Janalite, Aphorite, Beradom, Altruciatoxin, etc.)
+        //    exist in both scw_items and scw_commodities. The commodity
+        //    representation is canonical for the asset dropdown. Only Misc-type
+        //    items are removed here. The reverse cross-ref (removing commodities
+        //    that share a name with non-Misc items like Ace Interceptor Helmet)
+        //    is handled in cleanupCommodities().
+        $stmt = $db->exec(
+            'DELETE FROM scw_items WHERE type = \'Misc\' AND name IN (SELECT name FROM scw_commodities)'
+        );
+        if ($stmt !== false) {
+            $deleted += (int)$stmt;
+        }
+
+        return $deleted;
+    }
+
+    /**
+     * Build the SQL script for removing non-game items from a target DB.
+     *
+     * Returns the same DELETE statements as {@see cleanupNonGameItems()} but
+     * as a SQL string for `dockerExecPsql()` (container propagation).
+     *
+     * @return string A BEGIN; ... COMMIT; SQL script
+     */
+    private function buildNonGameItemsCleanupSql(): string
+    {
+        return <<<'SQL'
+BEGIN;
+
+-- Remove items with required_tags containing "NOPE" (non-player items:
+-- turrets, world objects, encounter-specific variants).
+DELETE FROM scw_items WHERE raw_json->'required_tags' @> '"NOPE"'::jsonb;
+
+-- Remove items with mass = 0 (placeholder/world objects).
+-- Real items always have non-zero mass. Items with mass = NULL are preserved.
+DELETE FROM scw_items WHERE mass = 0;
+
+-- Remove Misc-type items that share a name with a commodity.
+-- These are harvestable/mineable raw materials (Janalite, Aphorite, etc.)
+-- that exist in both tables — the commodity representation is canonical.
+-- Only Misc-type items are removed here. The reverse cross-ref (removing
+-- commodities that share a name with non-Misc items) is handled in
+-- buildCommodityCleanupSql().
+DELETE FROM scw_items WHERE type = 'Misc' AND name IN (SELECT name FROM scw_commodities);
+
+COMMIT;
+SQL;
+    }
+
+    /**
+     * Remove non-real/non-tradeable commodities from scw_commodities.
+     *
+     * Three cleanup steps:
+     *
+     *   1. Placeholders — commodities with description = '<= PLACEHOLDER =>'.
+     *      These are stub entries from the SCW API with no real data.
+     *
+     *   2. Non-tradeable — commodities with `box_sizes_scu = []` (empty
+     *      array in raw_json). These are not yet tradeable at cargo terminals.
+     *
+     *   3. Reverse cross-ref — commodities whose name exists in scw_items
+     *      (after Misc-type item duplicates have been removed). These are
+     *      commodities that share a name with non-Misc game equipment (e.g.
+     *      "Ace Interceptor Helmet" = helmet item, "Mercury" = ship Cooler).
+     *      The item representation is canonical for equipment. MUST run
+     *      AFTER cleanupNonGameItems (which removes the Misc item duplicates).
+     *
+     * Note: the previous v1 filter also removed commodities not in the
+     * COMMODITY_ALLOWED_GROUPS list (keeping only Metal/Mineral/Gas/etc.)
+     * and commodities whose name also existed in scw_items. Both filters
+     * were too aggressive — they removed legitimate Star Citizen trade
+     * goods like Maze (Vice), Altruciatoxin (ProcessedGoods/Vice),
+     * Recycled Material Composite (ProcessedGoods), and Construction
+     * Materials (ProcessedGoods). All commodity groups are now kept.
+     *
+     * Works on any PDO connection (portal scw_db or container DB).
+     *
+     * @param PDO $db Target database connection
+     * @return int Total number of rows deleted
+     */
+    private function cleanupCommodities(PDO $db): int
+    {
+        $deleted = 0;
+
+        // 1. Placeholders — stub commodities with placeholder description.
+        $stmt = $db->exec("DELETE FROM scw_commodities WHERE description = '<= PLACEHOLDER =>'");
+        if ($stmt !== false) {
+            $deleted += (int)$stmt;
+        }
+
+        // 2. Non-tradeable — commodities with empty box_sizes_scu.
+        $stmt = $db->exec("DELETE FROM scw_commodities WHERE raw_json->'box_sizes_scu' = '[]'::jsonb");
+        if ($stmt !== false) {
+            $deleted += (int)$stmt;
+        }
+
+        // 3. Reverse cross-ref — remove commodities whose name exists in
+        //    scw_items as FPS equipment (Char_Armor_*, Char_Clothing_*,
+        //    WeaponPersonal). These are commodities that duplicate FPS gear
+        //    (e.g. "Ace Interceptor Helmet" = Char_Armor_Helmet item). The
+        //    item representation is canonical for FPS equipment.
+        //
+        //    Ship components (Cooler, Shield, etc.) that share a name with a
+        //    commodity (e.g. "Mercury" Cooler vs Mercury metal) are legitimate
+        //    homonymies — the commodity is preserved.
+        //
+        //    MUST run AFTER cleanupNonGameItems (which removes the Misc item
+        //    duplicates, leaving only non-Misc items in scw_items).
+        $stmt = $db->exec(
+            'DELETE FROM scw_commodities WHERE name IN (' .
+            '    SELECT name FROM scw_items WHERE type IN (' .
+            '        \'Char_Armor_Helmet\', \'Char_Armor_Backpack\', \'Char_Armor_Undersuit\',' .
+            '        \'Char_Armor_Arms\', \'Char_Armor_Legs\', \'Char_Armor_Torso\',' .
+            '        \'Char_Clothing_Hands\', \'Char_Clothing_Feet\', \'Char_Clothing_Legs\',' .
+            '        \'Char_Clothing_Torso_1\', \'Char_Clothing_Torso_0\', \'Char_Clothing_Hat\',' .
+            '        \'Char_Accessory_Eyes\', \'WeaponPersonal\'' .
+            '    )' .
+            ')'
+        );
+        if ($stmt !== false) {
+            $deleted += (int)$stmt;
+        }
+
+        return $deleted;
+    }
+
+    /**
+     * Build the SQL script for cleaning up non-real commodities in a target DB.
+     *
+     * Returns the same DELETE statements as {@see cleanupCommodities()} but
+     * as a SQL string for `dockerExecPsql()` (container propagation).
+     *
+     * @return string A BEGIN; ... COMMIT; SQL script
+     */
+    private function buildCommodityCleanupSql(): string
+    {
+        return <<<'SQL'
+BEGIN;
+
+-- 1. Remove placeholder commodities (stub entries with no real data).
+DELETE FROM scw_commodities WHERE description = '<= PLACEHOLDER =>';
+
+-- 2. Remove non-tradeable commodities (empty box_sizes_scu = not yet tradeable).
+DELETE FROM scw_commodities WHERE raw_json->'box_sizes_scu' = '[]'::jsonb;
+
+-- 3. Reverse cross-ref: remove commodities that share a name with an
+-- FPS equipment item in scw_items (Char_Armor_*, Char_Clothing_*,
+-- WeaponPersonal — e.g. "Ace Interceptor Helmet" helmet). The item
+-- representation is canonical for FPS equipment. Ship components (Cooler,
+-- Shield, etc.) that share a name with a commodity (e.g. "Mercury" Cooler
+-- vs Mercury metal) are legitimate homonymies — the commodity is preserved.
+-- MUST run AFTER the item cleanup (buildNonGameItemsCleanupSql).
+DELETE FROM scw_commodities WHERE name IN (
+    SELECT name FROM scw_items WHERE type IN (
+        'Char_Armor_Helmet', 'Char_Armor_Backpack', 'Char_Armor_Undersuit',
+        'Char_Armor_Arms', 'Char_Armor_Legs', 'Char_Armor_Torso',
+        'Char_Clothing_Hands', 'Char_Clothing_Feet', 'Char_Clothing_Legs',
+        'Char_Clothing_Torso_1', 'Char_Clothing_Torso_0', 'Char_Clothing_Hat',
+        'Char_Accessory_Eyes', 'WeaponPersonal'
+    )
+);
+
+COMMIT;
+SQL;
+    }
+
+    /**
+     * Deduplicate items by name in the target DB.
+     *
+     * The SCW API returns multiple rows for many items that share the same
+     * display name but differ by internal class_name (color/skin variants,
+     * module configurations, faction-specific versions). For example:
+     *   - "Davlos Shirt Charcoal" x17 (color variants mym_shirt_01_01_01..19)
+     *   - "Pyro RYT Multi-Tool" x9 (module configs: mining, cutter, healing...)
+     *   - "Exo-8 Helmet (Used)" x6 (condition variants)
+     *
+     * The upsert (ON CONFLICT (uuid)) handles UUID-level conflicts, but
+     * same-name rows with different UUIDs all persist as separate rows,
+     * flooding the asset dropdown with indistinguishable duplicates.
+     *
+     * This method keeps the row with the most data (longest raw_json text,
+     * which correlates with more complete metadata) and deletes the rest.
+     * Tie-break by lowest id (oldest row).
+     *
+     * Before deleting victim rows, `assets.reference_id` references (where
+     * `asset_type = 'ITEM'`) are redirected to the keeper to prevent
+     * orphaned soft-FK references. The `assets` table has no DB-level FK
+     * to `scw_items` — the relationship is application-enforced — so we
+     * only need a simple UPDATE.
+     *
+     * Trade-off: items that share a name but are genuinely different game
+     * objects (e.g. "M9A Cannon" in sizes S7/S8/S9/S12) will collapse to
+     * a single row. This is an acceptable trade-off for a cleaner dropdown.
+     *
+     * Works on any PDO connection (portal scw_db or container DB).
+     *
+     * @param PDO $db Target database connection
+     * @return int Number of rows deleted
+     */
+    private function dedupItemsByName(PDO $db): int
+    {
+        // Step 1: Create temp tables for keepers and victims.
+        // Keeper = row with the most data (longest raw_json text), tie-break
+        // by lowest id. Victims = all other rows sharing the same name.
+        $db->exec("DROP TABLE IF EXISTS _scw_item_keepers");
+        $db->exec("DROP TABLE IF EXISTS _scw_item_victims");
+
+        $db->exec("CREATE TEMP TABLE _scw_item_keepers AS
+            SELECT id, name FROM (
+                SELECT id, name, ROW_NUMBER() OVER (
+                    PARTITION BY name
+                    ORDER BY COALESCE(LENGTH(raw_json::text), 0) DESC, id ASC
+                ) AS rn
+                FROM scw_items
+            ) ranked WHERE rn = 1");
+
+        $db->exec("CREATE TEMP TABLE _scw_item_victims AS
+            SELECT id, name FROM (
+                SELECT id, name, ROW_NUMBER() OVER (
+                    PARTITION BY name
+                    ORDER BY COALESCE(LENGTH(raw_json::text), 0) DESC, id ASC
+                ) AS rn
+                FROM scw_items
+            ) ranked WHERE rn > 1");
+
+        // Step 2: Redirect assets.reference_id from victims to keepers.
+        // The assets table has no DB-level FK to scw_items — soft reference
+        // only. Guard with a table existence check so this works on DBs
+        // where the assets table doesn't exist yet.
+        $tableExists = $db->query(
+            "SELECT 1 FROM information_schema.tables
+             WHERE table_schema = 'public' AND table_name = 'assets'"
+        )->fetchColumn();
+
+        if ($tableExists) {
+            $db->exec("UPDATE assets a
+                SET reference_id = k.id
+                FROM _scw_item_victims v
+                JOIN _scw_item_keepers k ON k.name = v.name
+                WHERE a.asset_type = 'ITEM' AND a.reference_id = v.id");
+        }
+
+        // Step 3: Delete victim rows from scw_items.
+        $stmt = $db->prepare("DELETE FROM scw_items WHERE id IN (SELECT id FROM _scw_item_victims)");
+        $stmt->execute();
+        $deleted = $stmt->rowCount();
+
+        $db->exec("DROP TABLE IF EXISTS _scw_item_keepers");
+        $db->exec("DROP TABLE IF EXISTS _scw_item_victims");
+
+        return $deleted;
+    }
+
+    /**
+     * Build the SQL script for deduplicating items by name in a target DB.
+     *
+     * Returns the same logic as {@see dedupItemsByName()} but as a SQL string
+     * for `dockerExecPsql()` (container propagation). The assets.reference_id
+     * redirect is guarded by a DO block that checks information_schema first,
+     * so the script is safe to run even on DBs where the assets table doesn't
+     * exist yet.
+     *
+     * @return string A BEGIN; ... COMMIT; SQL script
+     */
+    private function buildItemDedupSql(): string
+    {
+        return <<<'SQL'
+BEGIN;
+
+-- Identify keepers (rn=1) and victims (rn>1) by name.
+-- Keeper = row with the most data (longest raw_json text), tie-break by lowest id.
+CREATE TEMP TABLE _scw_item_keepers AS
+SELECT id, name FROM (
+    SELECT id, name, ROW_NUMBER() OVER (
+        PARTITION BY name
+        ORDER BY COALESCE(LENGTH(raw_json::text), 0) DESC, id ASC
+    ) AS rn
+    FROM scw_items
+) ranked WHERE rn = 1;
+
+CREATE TEMP TABLE _scw_item_victims AS
+SELECT id, name FROM (
+    SELECT id, name, ROW_NUMBER() OVER (
+        PARTITION BY name
+        ORDER BY COALESCE(LENGTH(raw_json::text), 0) DESC, id ASC
+    ) AS rn
+    FROM scw_items
+) ranked WHERE rn > 1;
+
+-- Redirect assets.reference_id references from victims to keepers.
+-- The assets table has no DB-level FK to scw_items — soft reference only.
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM information_schema.tables
+        WHERE table_schema = 'public' AND table_name = 'assets'
+    ) THEN
+        UPDATE assets a
+        SET reference_id = k.id
+        FROM _scw_item_victims v
+        JOIN _scw_item_keepers k ON k.name = v.name
+        WHERE a.asset_type = 'ITEM' AND a.reference_id = v.id;
+    END IF;
+END $$;
+
+-- Delete victim rows from scw_items
+DELETE FROM scw_items WHERE id IN (SELECT id FROM _scw_item_victims);
+
+DROP TABLE _scw_item_keepers;
+DROP TABLE _scw_item_victims;
+
+COMMIT;
+SQL;
+    }
+
+    /**
+     * Deduplicate commodities by name in the target DB.
+     *
+     * The SCW API may return multiple rows with the same commodity name but
+     * different UUIDs (e.g. different editions or data entries). The upsert
+     * (ON CONFLICT (uuid)) handles UUID-level conflicts, but same-name rows
+     * with different UUIDs all persist as separate rows.
+     *
+     * This method keeps the row with the most data (longest raw_json text,
+     * which correlates with more complete metadata) and deletes the rest.
+     * Tie-break by lowest id (oldest row).
+     *
+     * Same pattern as {@see dedupVehiclesByName()} which uses port count as
+     * the "most complete" criterion; for commodities, raw_json length is the
+     * equivalent.
+     *
+     * Works on any PDO connection (portal scw_db or container DB).
+     *
+     * @param PDO $db Target database connection
+     * @return int Number of rows deleted
+     */
+    private function dedupCommoditiesByName(PDO $db): int
+    {
+        $sql = "WITH ranked AS (
+                    SELECT id, ROW_NUMBER() OVER (
+                        PARTITION BY name
+                        ORDER BY COALESCE(LENGTH(raw_json::text), 0) DESC, id ASC
+                    ) AS rn
+                    FROM scw_commodities
+                )
+                DELETE FROM scw_commodities WHERE id IN (SELECT id FROM ranked WHERE rn > 1)";
+        $stmt = $db->prepare($sql);
+        $stmt->execute();
+        return $stmt->rowCount();
+    }
+
+    /**
+     * Build the SQL script for deduplicating commodities by name in a target DB.
+     *
+     * Returns the same DELETE statement as {@see dedupCommoditiesByName()} but
+     * as a SQL string for `dockerExecPsql()` (container propagation).
+     *
+     * @return string A BEGIN; ... COMMIT; SQL script
+     */
+    private function buildCommodityDedupSql(): string
+    {
+        return <<<'SQL'
+BEGIN;
+
+-- Deduplicate commodities by name: keep the row with the most data
+-- (longest raw_json text), tie-break by lowest id (oldest row).
+WITH ranked AS (
+    SELECT id, ROW_NUMBER() OVER (
+        PARTITION BY name
+        ORDER BY COALESCE(LENGTH(raw_json::text), 0) DESC, id ASC
+    ) AS rn
+    FROM scw_commodities
+)
+DELETE FROM scw_commodities WHERE id IN (SELECT id FROM ranked WHERE rn > 1);
+
+COMMIT;
+SQL;
     }
 
     /**
