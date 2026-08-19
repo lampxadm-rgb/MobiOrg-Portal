@@ -440,4 +440,29 @@ ALTER TABLE discord_event_assignments ALTER COLUMN location_type TYPE VARCHAR(50
 UPDATE discord_events SET location_type = 'landing_zone' WHERE location_type IN ('city', 'station');
 UPDATE discord_event_assignments SET location_type = 'landing_zone' WHERE location_type IN ('city', 'station');
 UPDATE assets SET location_type = 'landing_zone' WHERE location_type IN ('city', 'station');
+
+-- =========================================================================
+-- Organization members table (2026-08-19)
+-- Stores the full Star Citizen org roster from the SC API
+-- (GET /v1/live/organization_members/{SID}) and links members to website
+-- users via users.sc_handle. Idempotent — safe to run multiple times.
+-- =========================================================================
+
+ALTER TABLE users ADD COLUMN IF NOT EXISTS sc_handle VARCHAR(64);
+
+CREATE TABLE IF NOT EXISTS organization_members (
+    id           SERIAL PRIMARY KEY,
+    handle       VARCHAR(64) NOT NULL UNIQUE,
+    display      VARCHAR(128),
+    image        TEXT,
+    rank         VARCHAR(64),
+    roles        JSONB DEFAULT '[]'::jsonb,
+    stars        INTEGER DEFAULT 0,
+    user_id      INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    last_synced  TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+    created_at   TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_organization_members_user_id ON organization_members(user_id);
+CREATE INDEX IF NOT EXISTS idx_organization_members_handle  ON organization_members(handle);
 ALTER TABLE vehicle_loadouts ADD COLUMN IF NOT EXISTS erkul_url TEXT NOT NULL DEFAULT '';

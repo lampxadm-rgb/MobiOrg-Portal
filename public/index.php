@@ -302,6 +302,11 @@ $dynamicRoutes = [
         \App\Controller\Api\CollabController::class, 'listFriends',
         fn($m) => [$m[1]],
     ],
+    // GET /api/registry/collab/friends/{org_id}/invitable — orgs available to invite as a friend
+    '#^GET /api/registry/collab/friends/(\d+)/invitable$#' => [
+        \App\Controller\Api\CollabController::class, 'invitableOrgs',
+        fn($m) => [$m[1]],
+    ],
     // POST /api/registry/collab/friends/{org_id} — invite
     '#^POST /api/registry/collab/friends/(\d+)$#' => [
         \App\Controller\Api\CollabController::class, 'inviteFriend',

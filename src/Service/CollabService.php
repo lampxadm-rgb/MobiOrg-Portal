@@ -546,6 +546,88 @@ class CollabService
         return array_map('intval', $stmt->fetchAll(PDO::FETCH_COLUMN));
     }
 
+    /**
+     * Get the ids of all orgs that already have a friend relationship with
+     * $orgId in EITHER direction and ANY status (pending, accepted, blocked).
+     *
+     * Used to exclude already-related orgs from the "invite a friend" list.
+     *
+     * @return int[]
+     */
+    private function getFriendOrgIds(int $orgId): array
+    {
+        $pdo = $this->collabDb()->getConnection();
+        $stmt = $pdo->prepare(
+            "SELECT friend_org_id FROM collab_friends
+             WHERE org_id = :org_id
+             UNION
+             SELECT org_id FROM collab_friends
+             WHERE friend_org_id = :org_id2"
+        );
+        $stmt->execute([':org_id' => $orgId, ':org_id2' => $orgId]);
+        return array_map('intval', $stmt->fetchAll(PDO::FETCH_COLUMN));
+    }
+
+    /**
+     * List orgs that can be invited as a friend by $orgId.
+     *
+     * Filters:
+     * - visibility IN ('open', 'friends_only') — closed orgs are never invitable.
+     * - NOT already in $orgId's friend list (any direction, any status — a
+     *   pending invitation counts as an existing relationship so the org is
+     *   not offered again).
+     * - Not $orgId itself.
+     *
+     * Returns only {id, slug, name} — never IPs. Ordered by name for a stable
+     * dropdown.
+     *
+     * @return array<int, array{id: int, slug: string, name: string}>
+     */
+    public function invitableOrgs(int $orgId): array
+    {
+        if (!$this->orgIsActive($orgId)) {
+            throw new \InvalidArgumentException('collab.errors.org_not_active');
+        }
+
+        $pdo = $this->collabDb()->getConnection();
+
+        // Ids of orgs already related to $orgId (any direction, any status).
+        $excludeIds = $this->getFriendOrgIds($orgId);
+        $excludeIds[] = $orgId; // never invite self
+
+        // Build the exclusion placeholder list (always at least self).
+        $placeholders = implode(',', array_fill(0, count($excludeIds), '?'));
+
+        // Join collab_settings with portal_db.orgs (via resolveOrg) to get
+        // only active orgs. We filter visibility IN (open, friends_only) and
+        // exclude already-related orgs + self.
+        $stmt = $pdo->prepare(
+            "SELECT s.org_id
+             FROM collab_settings s
+             WHERE s.visibility IN ('open', 'friends_only')
+               AND s.org_id NOT IN ($placeholders)
+             ORDER BY s.updated_at DESC"
+        );
+        $stmt->execute($excludeIds);
+        $rows = $stmt->fetchAll();
+
+        $out = [];
+        foreach ($rows as $row) {
+            $resolved = $this->resolveOrg((int)$row['org_id']);
+            if ($resolved === null) {
+                continue; // org deleted or inactive — skip
+            }
+            $out[] = $resolved;
+        }
+
+        // Sort by name for a stable, readable dropdown.
+        usort($out, function (array $a, array $b): int {
+            return strcasecmp($a['name'] ?? '', $b['name'] ?? '');
+        });
+
+        return $out;
+    }
+
     // -------------------------------------------------------------------------
     // Requests
     // -------------------------------------------------------------------------

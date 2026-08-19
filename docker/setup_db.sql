@@ -714,6 +714,33 @@ ALTER SEQUENCE public.operations_id_seq OWNER TO postgres;
 
 ALTER SEQUENCE public.operations_id_seq OWNED BY public.operations.id;
 
+CREATE TABLE public.organization_members (
+    id integer NOT NULL,
+    handle character varying(64) NOT NULL,
+    display character varying(128),
+    image text,
+    rank character varying(64),
+    roles jsonb DEFAULT '[]'::jsonb,
+    stars integer DEFAULT 0,
+    user_id integer,
+    last_synced timestamp with time zone DEFAULT CURRENT_TIMESTAMP,
+    created_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP
+);
+
+ALTER TABLE public.organization_members OWNER TO postgres;
+
+CREATE SEQUENCE public.organization_members_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+ALTER SEQUENCE public.organization_members_id_seq OWNER TO postgres;
+
+ALTER SEQUENCE public.organization_members_id_seq OWNED BY public.organization_members.id;
+
 CREATE TABLE public.push_subscriptions (
     id integer NOT NULL,
     user_id integer,
@@ -1066,7 +1093,8 @@ CREATE TABLE public.users (
     init_date timestamp without time zone DEFAULT CURRENT_TIMESTAMP,
     last_date timestamp without time zone DEFAULT CURRENT_TIMESTAMP,
     locked boolean DEFAULT false,
-    theme_mode character varying(10) DEFAULT 'auto'::character varying
+    theme_mode character varying(10) DEFAULT 'auto'::character varying,
+    sc_handle character varying(64)
 );
 
 ALTER TABLE public.users OWNER TO postgres;
@@ -1169,6 +1197,8 @@ ALTER TABLE ONLY public.notifications ALTER COLUMN id SET DEFAULT nextval('publi
 
 ALTER TABLE ONLY public.operations ALTER COLUMN id SET DEFAULT nextval('public.operations_id_seq'::regclass);
 
+ALTER TABLE ONLY public.organization_members ALTER COLUMN id SET DEFAULT nextval('public.organization_members_id_seq'::regclass);
+
 ALTER TABLE ONLY public.push_subscriptions ALTER COLUMN id SET DEFAULT nextval('public.push_subscriptions_id_seq'::regclass);
 
 ALTER TABLE ONLY public.role_configurations ALTER COLUMN id SET DEFAULT nextval('public.role_configurations_id_seq'::regclass);
@@ -1257,6 +1287,12 @@ ALTER TABLE ONLY public.notifications
 
 ALTER TABLE ONLY public.operations
     ADD CONSTRAINT operations_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.organization_members
+    ADD CONSTRAINT organization_members_handle_key UNIQUE (handle);
+
+ALTER TABLE ONLY public.organization_members
+    ADD CONSTRAINT organization_members_pkey PRIMARY KEY (id);
 
 ALTER TABLE ONLY public.push_subscriptions
     ADD CONSTRAINT push_subscriptions_endpoint_key UNIQUE (endpoint);
@@ -1406,6 +1442,10 @@ CREATE INDEX idx_notifications_user_unread ON public.notifications USING btree (
 
 CREATE INDEX idx_operations_source ON public.operations USING btree (source_operation_id) WHERE (source_operation_id IS NOT NULL);
 
+CREATE INDEX idx_organization_members_handle ON public.organization_members USING btree (handle);
+
+CREATE INDEX idx_organization_members_user_id ON public.organization_members USING btree (user_id);
+
 CREATE INDEX idx_push_subs_user ON public.push_subscriptions USING btree (user_id);
 
 CREATE INDEX idx_role_config_discord_id ON public.role_configurations USING btree (discord_role_id);
@@ -1546,6 +1586,9 @@ ALTER TABLE ONLY public.operations
 
 ALTER TABLE ONLY public.operations
     ADD CONSTRAINT operations_source_operation_id_fkey FOREIGN KEY (source_operation_id) REFERENCES public.operations(id);
+
+ALTER TABLE ONLY public.organization_members
+    ADD CONSTRAINT organization_members_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE SET NULL;
 
 ALTER TABLE ONLY public.push_subscriptions
     ADD CONSTRAINT push_subscriptions_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;

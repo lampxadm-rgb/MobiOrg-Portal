@@ -240,6 +240,12 @@ PGCONF
     if [ "${TABLE_COUNT}" = "0" ] && [ -f "${SETUP_DB_FILE}" ]; then
         log "DB nuovo (0 tabelle) — esecuzione setup_db.sql..."
         /usr/local/bin/init-db.sh
+
+        # First-boot: populate Star Citizen org members roster from the SC API
+        if [ -f "/var/www/html/cron/sc_members_sync.php" ]; then
+            log "First-boot: sincronizzazione rosa org Star Citizen..."
+            su -s /bin/bash www-data -c "cd /var/www/html && /usr/bin/php cron/sc_members_sync.php" 2>&1 || true
+        fi
     else
         log "DB già inizializzato (${TABLE_COUNT} tabelle) — setup saltato"
     fi

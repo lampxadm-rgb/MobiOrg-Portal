@@ -118,6 +118,26 @@ class CollabController extends Controller
     }
 
     /**
+     * GET /api/registry/collab/friends/{org_id}/invitable
+     *
+     * Returns orgs that can be invited as a friend: visibility IN (open,
+     * friends_only) AND not already in $orgId's friend list (any direction,
+     * any status). Used to populate the "Invite an Organization" dropdown on
+     * the container admin page. Never includes IP addresses.
+     */
+    public function invitableOrgs(string $orgId): void
+    {
+        $id = $this->parseOrgId($orgId);
+
+        try {
+            $orgs = $this->collabService->invitableOrgs($id);
+            $this->jsonResponse(['orgs' => $orgs]);
+        } catch (\InvalidArgumentException $e) {
+            $this->jsonResponse(['error' => trans($e->getMessage())], 400);
+        }
+    }
+
+    /**
      * POST /api/registry/collab/friends/{org_id}
      *
      * Body (JSON): { friend_org_id: int } OR { friend_slug: string }
