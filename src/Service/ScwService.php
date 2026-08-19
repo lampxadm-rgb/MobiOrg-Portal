@@ -91,6 +91,44 @@ class ScwService
         'SyntheticMaterials',
     ];
 
+    /**
+     * Amenity UUIDs to filter locations by at the SCW API level (filter[amenity] parameter).
+     *
+     * Only locations that have at least one of these amenities are downloaded
+     * and stored in scw_locations. This drastically reduces the number of rows
+     * from ~1968 (all locations including celestial bodies and useless outposts)
+     * to ~273 (locations with meaningful gameplay amenities: hangars, landing
+     * pads, commodity trading, docking, garages, clinics, hospitals, refineries,
+     * vehicle services, rent vehicles).
+     *
+     * The amenity names (verified from API detail pages) are:
+     *   Clinic, Commodity Trading - Freight Elevator, Docking, Garage,
+     *   Hangar L, Hangar XL, Hospital, Landing Pad L, Landing Pad M,
+     *   Landing Pad S, Landing Pad XL, Commodity Trading - Loading Dock,
+     *   Refinery, Rent Vehicles, Vehicle Services.
+     *
+     * After a filtered sync, stale rows from previous unfiltered syncs are
+     * cleaned up via cleanupLocations() — deletes locations with empty
+     * amenities (not in the filtered set) or PLACEHOLDER/UNINITIALIZED names.
+     */
+    private const LOCATION_FILTER_AMENITIES = [
+        'e7534915-ab67-4f62-9599-ca139a4eb60a', // Clinic
+        'a783bfb9-0f0a-491f-864b-945a49ef5da4', // Commodity Trading - Freight Elevator
+        '1fe6d52d-6c5d-4eb8-b620-3a6ab6477935', // Docking
+        '10c8aba4-80f7-43bd-a1f6-3396f60394df', // Garage
+        'e9192fcd-d722-4599-b057-6e9aa5ed8fc1', // Hangar L
+        '610a2197-c2ba-4128-ada3-77390f41c48d', // Hangar XL
+        '9dfc785e-cb15-4e2e-87e3-8d17b825a828', // Hospital
+        '7a788ad2-57be-464b-80f8-60a803868bba', // Landing Pad L
+        '56d20b90-2e44-4cca-ac14-9f537f7d285e', // Landing Pad M
+        '76438648-b697-4f2c-a5dd-a3efe0f3b64a', // Landing Pad S
+        '08dfe0cc-f52b-4922-bded-5b33e017b5ac', // Landing Pad XL
+        '02905cad-b6ef-4e1d-a996-291647200f42', // Commodity Trading - Loading Dock
+        '7618a59c-75f4-4f63-9c51-d39c3cc58a75', // Refinery
+        '2131b0aa-9e7f-42f0-9970-02a290366679', // Rent Vehicles
+        '1178cca7-dd66-4b9d-a22f-5515710a5f9e', // Vehicle Services
+    ];
+
     private PDO $scwDb;
     private ?OrgService $orgService = null;
 
@@ -127,6 +165,7 @@ class ScwService
             'table' => 'scw_locations',
             'path'  => '/locations',
             'paginate' => true,
+            'filter_amenities' => true, // append filter[amenity]=LOCATION_FILTER_AMENITIES to URL
         ],
     ];
 
@@ -189,6 +228,9 @@ class ScwService
         $queryString = 'page[number]=' . '%d' . '&page[size]=' . self::PAGE_SIZE;
         if (!empty($config['filter_types'])) {
             $queryString .= '&filter[type]=' . implode(',', self::ITEM_FILTER_TYPES);
+        }
+        if (!empty($config['filter_amenities'])) {
+            $queryString .= '&filter[amenity]=' . implode(',', self::LOCATION_FILTER_AMENITIES);
         }
 
         if (!empty($config['paginate'])) {
@@ -294,21 +336,26 @@ class ScwService
      *
      * The list endpoint (/api/locations) returns amenities: [] for all locations.
      * Amenities are only available on the detail endpoint (/api/locations/{slug}).
-     * This method fetches detail pages only for landable locations (LandingZone,
-     * Manmade, Outpost) — typically ~50 out of ~1968 total, so it's fast.
+     * This method fetches detail pages for ALL locations in scw_locations.
+     *
+     * Since the locations endpoint is now filtered at the API level by
+     * filter[amenity]=LOCATION_FILTER_AMENITIES, only ~273 locations with
+     * relevant amenities are synced — fetching detail pages for all of them
+     * is fast (~273 HTTP requests vs the old ~50 for landable types only).
+     * This ensures outposts with landing pads / commodity trading get their
+     * amenities populated, which was previously broken (outposts were skipped).
      *
      * @return array{updated: int, message: string}
      */
     public function syncLocationAmenities(): array
     {
-        // Get landable locations that need amenities.
-        // Only LandingZone (cities), Manmade, and Manmade_VisibleOnInteraction (stations)
-        // have meaningful amenities like Hangars, Landing Pads, Commodity Trading.
-        // Outposts (942+) rarely have these and fetching all individually would take too long.
+        // Fetch detail pages for ALL locations in scw_locations.
+        // Previously only LandingZone/Manmade/Manmade_VisibleOnInteraction were
+        // fetched (~50), skipping outposts. Now that the list endpoint is
+        // amenity-filtered (~273 total), we fetch all — this populates amenities
+        // for outposts that have landing pads / commodity trading terminals.
         $stmt = $this->scwDb->query(
-            "SELECT uuid, slug FROM scw_locations
-             WHERE type_name IN ('LandingZone', 'Manmade', 'Manmade_VisibleOnInteraction')
-             ORDER BY name"
+            "SELECT uuid, slug FROM scw_locations ORDER BY name"
         );
         $locations = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
@@ -515,6 +562,30 @@ class ScwService
             $totalImported += $amenResult['updated'];
         } catch (Exception $e) {
             $results['location_amenities'] = [
+                'imported' => 0,
+                'success' => false,
+                'message' => $e->getMessage(),
+            ];
+        }
+
+        // Clean up stale/junk locations AFTER syncLocationAmenities().
+        // The amenity-filtered list sync + detail-fetch populates amenities for
+        // all ~273 relevant locations. This cleanup deletes:
+        //   1. Locations with PLACEHOLDER/UNINITIALIZED names (junk from API)
+        //   2. Locations with empty amenities (stale from old unfiltered syncs
+        //      or failed detail fetches)
+        // Must run AFTER the detail-fetch so only genuinely empty locations
+        // are deleted, not ones that just haven't been detail-fetched yet.
+        try {
+            $locDeleted = $this->cleanupLocations($this->scwDb);
+            if ($locDeleted > 0) {
+                error_log(sprintf(
+                    '[SCW] Cleaned %d stale location rows (empty amenities / placeholders) from portal scw_db',
+                    $locDeleted
+                ));
+            }
+        } catch (Exception $e) {
+            $results['location_cleanup'] = [
                 'imported' => 0,
                 'success' => false,
                 'message' => $e->getMessage(),
@@ -814,12 +885,28 @@ class ScwService
 
             case 'locations':
                 $row['name'] = $item['name'] ?? '';
+                // Skip placeholder/uninitialized locations (junk entries from the SCW API)
+                if (str_contains($row['name'], 'PLACEHOLDER')
+                    || str_contains($row['name'], 'UNINITIALIZED')
+                ) {
+                    return null;
+                }
                 $row['slug'] = $item['slug'] ?? null;
                 // SCW API uses nested objects: type.name, parent.name, parent.type_name
                 $row['type_name'] = $item['type']['name'] ?? null;
                 $row['classification'] = $item['type']['classification'] ?? null;
-                $row['parent_name'] = $item['parent']['name'] ?? null;
-                $row['parent_type'] = $item['parent']['type_name'] ?? null;
+                // Some Pyro locations have parent.name = '<= UNINITIALIZED =>' — null it out
+                $parentName = $item['parent']['name'] ?? null;
+                $parentType = $item['parent']['type_name'] ?? null;
+                if ($parentName !== null
+                    && (str_contains($parentName, 'UNINITIALIZED')
+                        || str_contains($parentName, 'PLACEHOLDER'))
+                ) {
+                    $parentName = null;
+                    $parentType = null;
+                }
+                $row['parent_name'] = $parentName;
+                $row['parent_type'] = $parentType;
                 // 'system' is a flat string like "Stanton System"
                 $row['star_system_name'] = $item['system'] ?? null;
                 $row['designation'] = $item['designation'] ?? null;
@@ -1309,6 +1396,22 @@ class ScwService
             $errors[] = 'cross_ref_items_commodities: ' . $e->getMessage();
         }
 
+        // Clean up stale/junk locations from previous unfiltered syncs.
+        // The upsert propagation only adds/updates — it never removes rows,
+        // so old locations (celestial bodies, useless outposts, placeholders)
+        // from before the amenity-filter was added would persist in the
+        // container DB without this cleanup. Same pattern as item/commodity
+        // cleanup above.
+        try {
+            $locCleanupSql = $this->buildLocationsCleanupSql();
+            $locCleanupResult = $this->dockerExecPsql($containerName, $dbName, $locCleanupSql);
+            if (!$locCleanupResult['success'] && $locCleanupResult['output'] !== '') {
+                $errors[] = 'cleanup_locations: ' . $locCleanupResult['output'];
+            }
+        } catch (Exception $e) {
+            $errors[] = 'cleanup_locations: ' . $e->getMessage();
+        }
+
         if (empty($errors)) {
             return [
                 'success' => true,
@@ -1476,6 +1579,22 @@ class ScwService
             }
         } catch (\Throwable $e) {
             $errors[] = 'cross_ref_items_commodities: ' . $e->getMessage();
+        }
+
+        // Clean up stale/junk locations from previous unfiltered syncs.
+        // Same rationale as propagateToContainer() — the upsert never
+        // removes rows, so old locations must be explicitly deleted.
+        try {
+            $locDeleted = $this->cleanupLocations($targetDb);
+            if ($locDeleted > 0) {
+                error_log(sprintf(
+                    '[SCW] Cleaned %d stale location rows from %s database',
+                    $locDeleted,
+                    $label
+                ));
+            }
+        } catch (\Throwable $e) {
+            $errors[] = 'cleanup_locations: ' . $e->getMessage();
         }
 
         if (empty($errors)) {
@@ -2252,6 +2371,87 @@ DELETE FROM scw_commodities WHERE name IN (
         'Char_Accessory_Eyes', 'WeaponPersonal'
     )
 );
+
+COMMIT;
+SQL;
+    }
+
+    /**
+     * Remove stale/junk locations from scw_locations.
+     *
+     * Two cleanup steps:
+     *
+     *   1. Placeholder/uninitialized locations — the SCW API sometimes
+     *      returns entries with names containing "PLACEHOLDER" or
+     *      "UNINITIALIZED" (junk/stub data). These are filtered in
+     *      mapApiItem() too, but this cleans up any that slipped through
+     *      in previous syncs before the filter was added.
+     *
+     *   2. Stale locations with empty amenities — the locations endpoint
+     *      is now filtered at the API level by filter[amenity], so only
+     *      ~273 locations with relevant amenities are synced. After the
+     *      detail-fetch (syncLocationAmenities), all of them should have
+     *      non-empty amenities. Locations with amenities = '[]' are either:
+     *        - stale rows from previous unfiltered syncs (celestial bodies,
+     *          useless outposts that were never amenity-filtered), OR
+     *        - locations whose detail fetch failed (will retry next sync).
+     *      Both cases should be deleted — they clutter the dropdowns and
+     *      are never useful for events or assets.
+     *
+     * MUST run AFTER syncLocationAmenities() (which populates amenities
+     * via detail-endpoint fetch), so that only genuinely empty locations
+     * are deleted (not ones that just haven't been detail-fetched yet).
+     *
+     * @param PDO $db Target database connection (portal scw_db or container)
+     * @return int Number of deleted rows
+     */
+    private function cleanupLocations(PDO $db): int
+    {
+        $deleted = 0;
+
+        // 1. Remove placeholder/uninitialized locations (junk from the API).
+        $stmt = $db->exec(
+            "DELETE FROM scw_locations"
+            . " WHERE name LIKE '%PLACEHOLDER%' OR name LIKE '%UNINITIALIZED%'"
+        );
+        if ($stmt !== false) {
+            $deleted += (int)$stmt;
+        }
+
+        // 2. Remove stale locations with empty amenities.
+        //    After syncLocationAmenities(), all amenity-filtered locations
+        //    should have non-empty amenities. Empty = stale or failed detail fetch.
+        $stmt = $db->exec("DELETE FROM scw_locations WHERE amenities = '[]'::jsonb");
+        if ($stmt !== false) {
+            $deleted += (int)$stmt;
+        }
+
+        return $deleted;
+    }
+
+    /**
+     * Build the SQL script for cleaning up stale/junk locations in a target DB.
+     *
+     * Returns the same DELETE statements as {@see cleanupLocations()} but
+     * as a SQL string for `dockerExecPsql()` (container propagation).
+     *
+     * @return string A BEGIN; ... COMMIT; SQL script
+     */
+    private function buildLocationsCleanupSql(): string
+    {
+        return <<<'SQL'
+BEGIN;
+
+-- 1. Remove placeholder/uninitialized locations (junk from the SCW API).
+DELETE FROM scw_locations
+    WHERE name LIKE '%PLACEHOLDER%' OR name LIKE '%UNINITIALIZED%';
+
+-- 2. Remove stale locations with empty amenities.
+--    The locations endpoint is now amenity-filtered (~273 locations with
+--    relevant amenities). After syncLocationAmenities(), all should have
+--    non-empty amenities. Empty = stale from old unfiltered syncs or
+--    failed detail fetch.
+DELETE FROM scw_locations WHERE amenities = '[]'::jsonb;
 
 COMMIT;
 SQL;
