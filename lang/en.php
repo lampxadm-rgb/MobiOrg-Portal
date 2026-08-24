@@ -484,4 +484,13 @@ return [
     'collab.errors.event_share_already_broadcast' => 'This event has already been shared with all available organizations.',
     'collab.errors.event_share_has_targeted' => 'This event already has targeted shares. Cancel them first to broadcast.',
     'collab.errors.event_share_is_broadcast' => 'Cannot cancel a broadcast share per-org. Use the full cancel instead.',
+    'collab.errors.event_share_not_accepted' => 'Your organization has not accepted this event share.',
+    // Trading errors
+    'collab.errors.trade_not_enabled' => 'Trade sharing is not enabled for this organization.',
+    'collab.errors.trade_listing_not_found' => 'Trade listing not found.',
+    'collab.errors.trade_order_not_found' => 'Trade order not found.',
+    'collab.errors.trade_invalid_quantity' => 'Invalid quantity.',
+    'collab.errors.trade_quantity_exceeds_available' => 'Requested quantity exceeds available stock.',
+    'collab.errors.trade_invalid_status' => 'Invalid order status.',
+    'collab.errors.trade_not_authorized' => 'Your organization is not authorized to update this trade order.',
 ];

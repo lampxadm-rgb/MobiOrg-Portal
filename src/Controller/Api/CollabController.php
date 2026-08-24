@@ -716,6 +716,172 @@ class CollabController extends Controller
     }
 
     // -------------------------------------------------------------------------
+    // Cross-Org Merchant Trading
+    // -------------------------------------------------------------------------
+
+    /**
+     * POST /api/registry/collab/trade/listings/{org_id}
+     *
+     * Body (JSON): { listings: [{asset_ref, asset_snapshot: {...}}] }
+     * Replaces the org's entire listing set.
+     */
+    public function pushTradeListings(string $orgId): void
+    {
+        $id = $this->parseOrgId($orgId);
+        $body = $this->readJsonBody();
+        $listings = $body['listings'] ?? [];
+        if (!is_array($listings)) {
+            $listings = [];
+        }
+
+        try {
+            $result = $this->collabService->pushTradeListings($id, $listings);
+            $this->jsonResponse($result);
+        } catch (\InvalidArgumentException $e) {
+            $this->jsonResponse(['error' => trans($e->getMessage())], 400);
+        }
+    }
+
+    /**
+     * GET /api/registry/collab/trade/listings/{org_id}
+     *
+     * Returns listings from all orgs in the caller's discovery list
+     * that have share_trade enabled.
+     */
+    public function getTradeListings(string $orgId): void
+    {
+        $id = $this->parseOrgId($orgId);
+        try {
+            $this->jsonResponse(['listings' => $this->collabService->getTradeListings($id)]);
+        } catch (\InvalidArgumentException $e) {
+            $this->jsonResponse(['error' => trans($e->getMessage())], 400);
+        }
+    }
+
+    /**
+     * GET /api/registry/collab/trade/listing/{listing_id}
+     */
+    public function getTradeListing(string $listingId): void
+    {
+        if ($listingId === '' || !ctype_digit($listingId)) {
+            $this->jsonResponse(['error' => trans('collab.errors.trade_listing_not_found')], 400);
+        }
+        $listing = $this->collabService->getTradeListing((int)$listingId);
+        if ($listing === null) {
+            $this->jsonResponse(['error' => trans('collab.errors.trade_listing_not_found')], 404);
+        }
+        $this->jsonResponse($listing);
+    }
+
+    /**
+     * POST /api/registry/collab/trade/orders
+     *
+     * Body (JSON): { from_org_id, listing_id, quantity, auec_unit_price,
+     *                pay_with_credits, pay_with_auec, notes,
+     *                buyer_sc_handle, buyer_local_op_id }
+     */
+    public function createTradeOrder(): void
+    {
+        $body = $this->readJsonBody();
+        try {
+            $result = $this->collabService->createTradeOrder($body);
+            $this->jsonResponse($result, 201);
+        } catch (\InvalidArgumentException $e) {
+            $this->jsonResponse(['error' => trans($e->getMessage())], 400);
+        }
+    }
+
+    /**
+     * GET /api/registry/collab/trade/orders/incoming/{org_id}
+     */
+    public function listIncomingTradeOrders(string $orgId): void
+    {
+        $id = $this->parseOrgId($orgId);
+        $markNotified = ($_GET['mark_notified'] ?? '0') === '1';
+        try {
+            $this->jsonResponse(['orders' => $this->collabService->listIncomingTradeOrders($id, $markNotified)]);
+        } catch (\InvalidArgumentException $e) {
+            $this->jsonResponse(['error' => trans($e->getMessage())], 400);
+        }
+    }
+
+    /**
+     * GET /api/registry/collab/trade/orders/outgoing/{org_id}
+     */
+    public function listOutgoingTradeOrders(string $orgId): void
+    {
+        $id = $this->parseOrgId($orgId);
+        try {
+            $this->jsonResponse(['orders' => $this->collabService->listOutgoingTradeOrders($id)]);
+        } catch (\InvalidArgumentException $e) {
+            $this->jsonResponse(['error' => trans($e->getMessage())], 400);
+        }
+    }
+
+    /**
+     * POST /api/registry/collab/trade/orders/{order_id}/status
+     *
+     * Body (JSON): { org_id, status, local_op_id?, sc_handle? }
+     */
+    public function updateTradeOrderStatus(string $orderId): void
+    {
+        if ($orderId === '' || !ctype_digit($orderId)) {
+            $this->jsonResponse(['error' => trans('collab.errors.trade_order_not_found')], 400);
+        }
+        $body = $this->readJsonBody();
+        $orgId = (int)($body['org_id'] ?? 0);
+        if ($orgId <= 0) {
+            $this->jsonResponse(['error' => trans('collab.errors.invalid_org_id')], 400);
+        }
+        $status = trim((string)($body['status'] ?? ''));
+        $localOpId = isset($body['local_op_id']) ? trim((string)$body['local_op_id']) : null;
+        $scHandle = isset($body['sc_handle']) ? trim((string)$body['sc_handle']) : null;
+        if ($localOpId === '') {
+            $localOpId = null;
+        }
+        if ($scHandle === '') {
+            $scHandle = null;
+        }
+
+        try {
+            $result = $this->collabService->updateTradeOrderStatus(
+                (int)$orderId,
+                $orgId,
+                $status,
+                $localOpId,
+                $scHandle
+            );
+            $this->jsonResponse($result);
+        } catch (\InvalidArgumentException $e) {
+            $this->jsonResponse(['error' => trans($e->getMessage())], 400);
+        }
+    }
+
+    /**
+     * GET /api/registry/collab/trade/orders/{order_id}
+     */
+    public function getTradeOrder(string $orderId): void
+    {
+        if ($orderId === '' || !ctype_digit($orderId)) {
+            $this->jsonResponse(['error' => trans('collab.errors.trade_order_not_found')], 400);
+        }
+        $order = $this->collabService->getTradeOrder((int)$orderId);
+        if ($order === null) {
+            $this->jsonResponse(['error' => trans('collab.errors.trade_order_not_found')], 404);
+        }
+        $this->jsonResponse($order);
+    }
+
+    /**
+     * GET /api/registry/collab/trade/orders/count/{org_id}
+     */
+    public function countIncomingTradeOrders(string $orgId): void
+    {
+        $id = $this->parseOrgId($orgId);
+        $this->jsonResponse(['count' => $this->collabService->countIncomingTradeOrders($id)]);
+    }
+
+    // -------------------------------------------------------------------------
     // Helpers
     // -------------------------------------------------------------------------
 

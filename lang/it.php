@@ -482,4 +482,12 @@ return [
     'collab.errors.event_share_already_broadcast' => 'Questo evento è già stato condiviso con tutte le organizzazioni disponibili.',
     'collab.errors.event_share_has_targeted' => 'Questo evento ha già condivisioni mirate. Annullale prima per fare un broadcast.',
     'collab.errors.event_share_is_broadcast' => 'Impossibile annullare una condivisione broadcast per singola org. Usa l\'annullamento completo.',
+    // Trading errors
+    'collab.errors.trade_not_enabled' => 'La condivisione commerciale non è attiva per questa organizzazione.',
+    'collab.errors.trade_listing_not_found' => 'Annuncio commerciale non trovato.',
+    'collab.errors.trade_order_not_found' => 'Ordine commerciale non trovato.',
+    'collab.errors.trade_invalid_quantity' => 'Quantità non valida.',
+    'collab.errors.trade_quantity_exceeds_available' => 'La quantità richiesta supera la disponibilità.',
+    'collab.errors.trade_invalid_status' => 'Stato ordine non valido.',
+    'collab.errors.trade_not_authorized' => 'La tua organizzazione non è autorizzata a modificare questo ordine.',
 ];

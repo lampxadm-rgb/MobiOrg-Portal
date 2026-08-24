@@ -1946,4 +1946,487 @@ class CollabService
             'created_at'            => $row['created_at'],
         ];
     }
+
+    // -------------------------------------------------------------------------
+    // Cross-Org Merchant Trading
+    // -------------------------------------------------------------------------
+    //
+    // Merchants push their asset listings (assets with role_context='merchant'
+    // + merchant_price.auec > 0) to the portal. Other orgs browse them and
+    // create purchase orders. The workflow is a 3-phase process:
+    //   pending → approved → completed
+    // (or cancelled/denied at any point).
+    // Backward-compat: orders created before 2026-08-23 may still be in the
+    // 'receipt_confirmed' intermediate state — that status remains valid in
+    // queries and badge maps so those orders can complete normally.
+    //
+    // All listing data is a JSONB snapshot (names resolved on the container
+    // side before push). SC in-game handles are stored on orders so both
+    // parties know who to contact in-game.
+
+    /**
+     * Push (upsert) all merchant trade listings for an org.
+     *
+     * Replaces the org's entire listing set: existing rows whose asset_ref is
+     * not in the new set are deleted; matching rows are upserted.
+     *
+     * @param int   $orgId    The seller org id
+     * @param array $listings [{asset_ref, asset_snapshot: {name, asset_type, reference_id, quantity, quality, auec_price, location_name, notes}}]
+     * @return array{success: bool, count: int}
+     */
+    public function pushTradeListings(int $orgId, array $listings): array
+    {
+        if (!$this->orgIsActive($orgId)) {
+            throw new \InvalidArgumentException('collab.errors.org_not_active');
+        }
+        if (!$this->orgSharesTrade($orgId)) {
+            throw new \InvalidArgumentException('collab.errors.trade_not_enabled');
+        }
+
+        $pdo = $this->collabDb()->getConnection();
+        $pdo->beginTransaction();
+        try {
+            // Collect the set of asset_refs being pushed
+            $newRefs = [];
+            $upsertStmt = $pdo->prepare(
+                'INSERT INTO collab_trade_listings (org_id, asset_ref, asset_snapshot, updated_at)
+                 VALUES (:org_id, :asset_ref, :snapshot, NOW())
+                 ON CONFLICT (org_id, asset_ref) DO UPDATE SET
+                    asset_snapshot = EXCLUDED.asset_snapshot,
+                    updated_at = NOW()'
+            );
+
+            foreach ($listings as $listing) {
+                $ref = trim((string)($listing['asset_ref'] ?? ''));
+                if ($ref === '') {
+                    continue;
+                }
+                $snapshot = $listing['asset_snapshot'] ?? [];
+                if (!is_array($snapshot)) {
+                    $snapshot = [];
+                }
+                $newRefs[] = $ref;
+                $upsertStmt->execute([
+                    ':org_id'   => $orgId,
+                    ':asset_ref'=> $ref,
+                    ':snapshot' => json_encode($snapshot),
+                ]);
+            }
+
+            // Delete listings whose asset_ref is no longer in the pushed set
+            if (!empty($newRefs)) {
+                $placeholders = implode(',', array_fill(0, count($newRefs), '?'));
+                $delStmt = $pdo->prepare(
+                    "DELETE FROM collab_trade_listings
+                     WHERE org_id = ? AND asset_ref NOT IN ($placeholders)"
+                );
+                $delStmt->execute(array_merge([$orgId], $newRefs));
+            } else {
+                // No listings pushed — delete all for this org
+                $delStmt = $pdo->prepare(
+                    'DELETE FROM collab_trade_listings WHERE org_id = ?'
+                );
+                $delStmt->execute([$orgId]);
+            }
+
+            $pdo->commit();
+        } catch (\Throwable $e) {
+            $pdo->rollBack();
+            throw $e;
+        }
+
+        return ['success' => true, 'count' => count($newRefs)];
+    }
+
+    /**
+     * Get trade listings from all orgs in the caller's discovery list that
+     * have share_trade enabled.
+     *
+     * @param int $orgId The buyer org id (listings from other orgs are returned)
+     * @return array [{listing_id, org: {id,slug,name}, asset_ref, asset_snapshot, updated_at}]
+     */
+    public function getTradeListings(int $orgId): array
+    {
+        if (!$this->orgIsActive($orgId)) {
+            throw new \InvalidArgumentException('collab.errors.org_not_active');
+        }
+
+        // Get the set of orgs visible to the caller (discovery)
+        $discoveryOrgs = $this->discovery($orgId);
+        $discoverableIds = [];
+        foreach ($discoveryOrgs as $entry) {
+            // Only include orgs that have share_trade enabled
+            if (!empty($entry['share_trade'])) {
+                $discoverableIds[] = $entry['org']['id'];
+            }
+        }
+
+        if (empty($discoverableIds)) {
+            return [];
+        }
+
+        $pdo = $this->collabDb()->getConnection();
+        $placeholders = implode(',', array_fill(0, count($discoverableIds), '?'));
+        $stmt = $pdo->prepare(
+            "SELECT id, org_id, asset_ref, asset_snapshot, updated_at
+             FROM collab_trade_listings
+             WHERE org_id IN ($placeholders)
+             ORDER BY updated_at DESC"
+        );
+        $stmt->execute($discoverableIds);
+        $out = [];
+        foreach ($stmt->fetchAll() as $row) {
+            $resolved = $this->resolveOrg((int)$row['org_id']);
+            if ($resolved === null) {
+                continue;
+            }
+            $out[] = [
+                'listing_id'     => (int)$row['id'],
+                'org'            => $resolved,
+                'asset_ref'      => $row['asset_ref'],
+                'asset_snapshot' => json_decode($row['asset_snapshot'] ?? '{}', true) ?: [],
+                'updated_at'     => $row['updated_at'],
+            ];
+        }
+        return $out;
+    }
+
+    /**
+     * Get a single trade listing by id.
+     *
+     * @return array|null
+     */
+    public function getTradeListing(int $listingId): ?array
+    {
+        $pdo = $this->collabDb()->getConnection();
+        $stmt = $pdo->prepare(
+            'SELECT id, org_id, asset_ref, asset_snapshot, updated_at
+             FROM collab_trade_listings WHERE id = :id'
+        );
+        $stmt->execute([':id' => $listingId]);
+        $row = $stmt->fetch();
+        if ($row === false) {
+            return null;
+        }
+        $resolved = $this->resolveOrg((int)$row['org_id']);
+        if ($resolved === null) {
+            return null;
+        }
+        return [
+            'listing_id'     => (int)$row['id'],
+            'org'            => $resolved,
+            'asset_ref'      => $row['asset_ref'],
+            'asset_snapshot' => json_decode($row['asset_snapshot'] ?? '{}', true) ?: [],
+            'updated_at'     => $row['updated_at'],
+        ];
+    }
+
+    /**
+     * Create a trade order (buyer requests to purchase from a listing).
+     *
+     * @param array $data from_org_id, listing_id, quantity, auec_unit_price,
+     *                    pay_with_credits, pay_with_auec, notes,
+     *                    buyer_sc_handle (string|null), buyer_local_op_id (string)
+     * @return array{order_id: int}
+     */
+    public function createTradeOrder(array $data): array
+    {
+        $fromOrgId = (int)($data['from_org_id'] ?? 0);
+        if (!$this->orgIsActive($fromOrgId)) {
+            throw new \InvalidArgumentException('collab.errors.org_not_active');
+        }
+
+        $listingId = (int)($data['listing_id'] ?? 0);
+        $listing = $this->getTradeListing($listingId);
+        if ($listing === null) {
+            throw new \InvalidArgumentException('collab.errors.trade_listing_not_found');
+        }
+
+        $toOrgId = $listing['org']['id'];
+        if ($toOrgId === $fromOrgId) {
+            throw new \InvalidArgumentException('collab.errors.cannot_request_self');
+        }
+
+        // Validate buyer is in seller's discovery (seller must be visible to buyer)
+        $discoveryOrgs = $this->discovery($fromOrgId);
+        $discoverableIds = array_map(fn($entry) => $entry['org']['id'], $discoveryOrgs);
+        if (!in_array($toOrgId, $discoverableIds, true)) {
+            throw new \InvalidArgumentException('collab.errors.target_closed');
+        }
+
+        // Validate seller still has share_trade enabled
+        if (!$this->orgSharesTrade($toOrgId)) {
+            throw new \InvalidArgumentException('collab.errors.trade_not_enabled');
+        }
+
+        $quantity = (float)($data['quantity'] ?? 0);
+        if ($quantity <= 0) {
+            throw new \InvalidArgumentException('collab.errors.trade_invalid_quantity');
+        }
+
+        $snapshot = $listing['asset_snapshot'];
+        $availableQty = (float)($snapshot['quantity'] ?? 0);
+        if ($quantity > $availableQty) {
+            throw new \InvalidArgumentException('collab.errors.trade_quantity_exceeds_available');
+        }
+
+        $auecUnitPrice = (int)($data['auec_unit_price'] ?? ($snapshot['auec_price'] ?? 0));
+        $payWithCredits = (bool)($data['pay_with_credits'] ?? false);
+        $payWithAuec = (bool)($data['pay_with_auec'] ?? false);
+        $notes = trim((string)($data['notes'] ?? ''));
+        if (mb_strlen($notes) > 2000) {
+            $notes = mb_substr($notes, 0, 2000);
+        }
+
+        $buyerScHandle = $data['buyer_sc_handle'] ?? null;
+        $buyerScHandle = ($buyerScHandle !== null && $buyerScHandle !== '') ? substr(trim((string)$buyerScHandle), 0, 64) : null;
+
+        $buyerLocalOpId = trim((string)($data['buyer_local_op_id'] ?? ''));
+
+        $pdo = $this->collabDb()->getConnection();
+        $stmt = $pdo->prepare(
+            'INSERT INTO collab_trade_orders
+                (listing_id, from_org_id, to_org_id, quantity, auec_unit_price,
+                 pay_with_credits, pay_with_auec, notes, status,
+                 buyer_local_op_id, buyer_sc_handle, created_at)
+             VALUES (:listing_id, :from, :to, :qty, :auec_price,
+                     :pay_credits, :pay_auec, :notes, :pending,
+                     :buyer_op, :buyer_handle, NOW())
+             RETURNING id'
+        );
+        $stmt->execute([
+            ':listing_id'   => $listingId,
+            ':from'         => $fromOrgId,
+            ':to'           => $toOrgId,
+            ':qty'          => $quantity,
+            ':auec_price'   => $auecUnitPrice,
+            // PDO with native prepared statements (EMULATE_PREPARES=false) sends
+            // PHP false as an empty string which PostgreSQL rejects for boolean
+            // columns. Cast to 't'/'f' PostgreSQL boolean literals.
+            ':pay_credits'  => $payWithCredits ? 't' : 'f',
+            ':pay_auec'     => $payWithAuec ? 't' : 'f',
+            ':notes'        => $notes,
+            ':pending'      => 'pending',
+            ':buyer_op'     => $buyerLocalOpId,
+            ':buyer_handle' => $buyerScHandle,
+        ]);
+        $orderId = (int)$stmt->fetchColumn();
+
+        return ['order_id' => $orderId];
+    }
+
+    /**
+     * List incoming trade orders for an org (orders where this org is the seller).
+     *
+     * @param bool $markNotified If true, atomically mark as notified and return only new.
+     * @return array [{order data with listing snapshot + buyer org}]
+     */
+    public function listIncomingTradeOrders(int $orgId, bool $markNotified = false): array
+    {
+        $pdo = $this->collabDb()->getConnection();
+
+        if ($markNotified) {
+            $stmt = $pdo->prepare(
+                "UPDATE collab_trade_orders
+                 SET notified_at = NOW()
+                 WHERE to_org_id = :org_id
+                   AND notified_at IS NULL
+                   AND status IN ('pending', 'approved', 'receipt_confirmed')
+                 RETURNING id, listing_id, from_org_id, to_org_id, quantity,
+                           auec_unit_price, pay_with_credits, pay_with_auec,
+                           notes, status, buyer_local_op_id, seller_local_op_id,
+                           buyer_sc_handle, seller_sc_handle, notified_at, created_at"
+            );
+            $stmt->execute([':org_id' => $orgId]);
+            $rows = $stmt->fetchAll();
+        } else {
+            $stmt = $pdo->prepare(
+                "SELECT id, listing_id, from_org_id, to_org_id, quantity,
+                        auec_unit_price, pay_with_credits, pay_with_auec,
+                        notes, status, buyer_local_op_id, seller_local_op_id,
+                        buyer_sc_handle, seller_sc_handle, notified_at, created_at
+                 FROM collab_trade_orders
+                 WHERE to_org_id = :org_id
+                   AND status IN ('pending', 'approved', 'receipt_confirmed')
+                 ORDER BY created_at DESC"
+            );
+            $stmt->execute([':org_id' => $orgId]);
+            $rows = $stmt->fetchAll();
+        }
+
+        return array_map(fn($row) => $this->formatTradeOrder($row), $rows);
+    }
+
+    /**
+     * List outgoing trade orders for an org (orders where this org is the buyer).
+     *
+     * @return array [{order data with listing snapshot + seller org}]
+     */
+    public function listOutgoingTradeOrders(int $orgId): array
+    {
+        $pdo = $this->collabDb()->getConnection();
+        $stmt = $pdo->prepare(
+            "SELECT id, listing_id, from_org_id, to_org_id, quantity,
+                    auec_unit_price, pay_with_credits, pay_with_auec,
+                    notes, status, buyer_local_op_id, seller_local_op_id,
+                    buyer_sc_handle, seller_sc_handle, notified_at, created_at
+             FROM collab_trade_orders
+             WHERE from_org_id = :org_id
+             ORDER BY created_at DESC"
+        );
+        $stmt->execute([':org_id' => $orgId]);
+        return array_map(fn($row) => $this->formatTradeOrder($row), $stmt->fetchAll());
+    }
+
+    /**
+     * Update the status of a trade order.
+     *
+     * Validates that the calling org is either the buyer or the seller.
+     * Optionally sets buyer_local_op_id / seller_local_op_id / seller_sc_handle.
+     *
+     * @param int         $orderId  The order id
+     * @param int         $orgId    The calling org id (buyer or seller)
+     * @param string      $status   New status (pending|approved|receipt_confirmed|completed|cancelled|denied)
+     * @param string|null $localOpId Optional local operation id to store
+     * @param string|null $scHandle  Optional seller SC handle (set on approve)
+     * @return array{success: bool}
+     */
+    public function updateTradeOrderStatus(int $orderId, int $orgId, string $status, ?string $localOpId = null, ?string $scHandle = null): array
+    {
+        $validStatuses = ['pending', 'approved', 'receipt_confirmed', 'completed', 'cancelled', 'denied'];
+        if (!in_array($status, $validStatuses, true)) {
+            throw new \InvalidArgumentException('collab.errors.trade_invalid_status');
+        }
+
+        $pdo = $this->collabDb()->getConnection();
+        $order = $this->getRawTradeOrder($orderId);
+        if ($order === null) {
+            throw new \InvalidArgumentException('collab.errors.trade_order_not_found');
+        }
+
+        $isBuyer  = (int)$order['from_org_id'] === $orgId;
+        $isSeller = (int)$order['to_org_id'] === $orgId;
+        if (!$isBuyer && !$isSeller) {
+            throw new \InvalidArgumentException('collab.errors.trade_not_authorized');
+        }
+
+        // Build the UPDATE dynamically based on which optional fields are provided
+        $sets = ['status = :status', 'updated_at = NOW()'];
+        $params = [':id' => $orderId, ':status' => $status];
+
+        if ($localOpId !== null && $localOpId !== '') {
+            if ($isBuyer) {
+                $sets[] = 'buyer_local_op_id = :buyer_op';
+                $params[':buyer_op'] = $localOpId;
+            } else {
+                $sets[] = 'seller_local_op_id = :seller_op';
+                $params[':seller_op'] = $localOpId;
+            }
+        }
+
+        if ($scHandle !== null && $isSeller) {
+            $sets[] = 'seller_sc_handle = :seller_handle';
+            $params[':seller_handle'] = ($scHandle !== '') ? substr(trim($scHandle), 0, 64) : null;
+        }
+
+        $sql = 'UPDATE collab_trade_orders SET ' . implode(', ', $sets) . ' WHERE id = :id';
+        $stmt = $pdo->prepare($sql);
+        $stmt->execute($params);
+
+        return ['success' => true];
+    }
+
+    /**
+     * Get a single trade order by id.
+     *
+     * @return array|null
+     */
+    public function getTradeOrder(int $orderId): ?array
+    {
+        $row = $this->getRawTradeOrder($orderId);
+        if ($row === null) {
+            return null;
+        }
+        return $this->formatTradeOrder($row);
+    }
+
+    /**
+     * Count incoming (unnotified) trade orders for an org.
+     */
+    public function countIncomingTradeOrders(int $orgId): int
+    {
+        $pdo = $this->collabDb()->getConnection();
+        $stmt = $pdo->prepare(
+            "SELECT COUNT(*) FROM collab_trade_orders
+             WHERE to_org_id = :org_id
+               AND notified_at IS NULL
+               AND status IN ('pending', 'approved', 'receipt_confirmed')"
+        );
+        $stmt->execute([':org_id' => $orgId]);
+        return (int)$stmt->fetchColumn();
+    }
+
+    /**
+     * Check if an org has share_trade enabled in collab_settings.
+     */
+    private function orgSharesTrade(int $orgId): bool
+    {
+        $pdo = $this->collabDb()->getConnection();
+        $stmt = $pdo->prepare(
+            'SELECT share_trade FROM collab_settings WHERE org_id = :org_id'
+        );
+        $stmt->execute([':org_id' => $orgId]);
+        $row = $stmt->fetch();
+        return $row !== false && (bool)$row['share_trade'];
+    }
+
+    /**
+     * Get a raw trade order row by id.
+     */
+    private function getRawTradeOrder(int $orderId): ?array
+    {
+        $pdo = $this->collabDb()->getConnection();
+        $stmt = $pdo->prepare(
+            'SELECT id, listing_id, from_org_id, to_org_id, quantity,
+                    auec_unit_price, pay_with_credits, pay_with_auec,
+                    notes, status, buyer_local_op_id, seller_local_op_id,
+                    buyer_sc_handle, seller_sc_handle, notified_at, created_at
+             FROM collab_trade_orders WHERE id = :id'
+        );
+        $stmt->execute([':id' => $orderId]);
+        $row = $stmt->fetch();
+        return $row !== false ? $row : null;
+    }
+
+    /**
+     * Format a raw trade order row, resolving org names and listing snapshot.
+     */
+    private function formatTradeOrder(array $row): array
+    {
+        $buyerOrg  = $this->resolveOrg((int)$row['from_org_id']);
+        $sellerOrg = $this->resolveOrg((int)$row['to_org_id']);
+
+        // Fetch the listing snapshot
+        $listing = $this->getTradeListing((int)$row['listing_id']);
+
+        return [
+            'id'                 => (int)$row['id'],
+            'listing_id'         => (int)$row['listing_id'],
+            'buyer_org'          => $buyerOrg,
+            'seller_org'         => $sellerOrg,
+            'asset_snapshot'     => $listing['asset_snapshot'] ?? [],
+            'quantity'           => (float)$row['quantity'],
+            'auec_unit_price'    => (int)$row['auec_unit_price'],
+            'pay_with_credits'   => (bool)$row['pay_with_credits'],
+            'pay_with_auec'      => (bool)$row['pay_with_auec'],
+            'notes'              => $row['notes'],
+            'status'             => $row['status'],
+            'buyer_local_op_id'  => $row['buyer_local_op_id'],
+            'seller_local_op_id' => $row['seller_local_op_id'],
+            'buyer_sc_handle'    => $row['buyer_sc_handle'],
+            'seller_sc_handle'   => $row['seller_sc_handle'],
+            'notified_at'        => $row['notified_at'],
+            'created_at'         => $row['created_at'],
+        ];
+    }
 }

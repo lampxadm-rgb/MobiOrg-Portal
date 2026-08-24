@@ -170,20 +170,3 @@ CREATE TABLE public.scw_meta (
 INSERT INTO public.scw_meta (key, value)
 VALUES ('last_sync_version', '')
 ON CONFLICT (key) DO NOTHING;
-
--- 7. scw_vehicle_loaners — DEPRECATED loaner map (retained for backward compat)
---    Loaner relationships are now sourced directly from the Star Citizen Wiki
---    /api/vehicles endpoint, which includes a `loaner` array (of
---    {uuid,name,slug,link,version} objects) on each vehicle. This array is
---    preserved verbatim in scw_vehicles.raw_json (JSONB), so html reads
---    loaners via `scw_vehicles.raw_json->'loaner'` (see
---    UserVehicleService::getLoanerVehicleIds) — no separate table needed.
---    This table is no longer populated or propagated; it is retained only so
---    that existing scw_db instances and container schemas (setup_db.sql /
---    update_db.sql) do not need a DROP migration. It may be removed in a
---    future cleanup.
-CREATE TABLE public.scw_vehicle_loaners (
-    vehicle_uuid    UUID NOT NULL,
-    loaner_uuid     UUID NOT NULL,
-    PRIMARY KEY (vehicle_uuid, loaner_uuid)
-);

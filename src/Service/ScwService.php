@@ -410,12 +410,13 @@ class ScwService
      * Two passes:
      *   1. Stub cleanup — delete ship-matrix stub rows (uuid IS NULL) that
      *      have a matching real row (uuid IS NOT NULL) with the same name.
-     *      The stub is always inferior (no ports data). Stubs with unique
-     *      names (no real counterpart) are kept — they may be the only
-     *      source for that vehicle.
+     *      The stub is always inferior. Stubs with unique names (no real
+     *      counterpart) are kept — they may be the only source for that
+     *      vehicle.
      *   2. UUID dedup — for rows where uuid IS NOT NULL with the same name,
-     *      keep the one with the most ports in raw_json. If port counts are
-     *      equal, keep the one with the lowest id.
+     *      keep the one with the lowest id (ports are no longer stored in
+     *      raw_json after the detail-fetch optimization; the real-API row is
+     *      inherently preferred since all remaining rows have a uuid).
      *
      * This handles both existing duplicates from prior syncs and any edge
      * cases where the API returns the same vehicle name with different uuids
@@ -439,12 +440,15 @@ class ScwService
         $stubStmt->execute();
         $deleted = $stubStmt->rowCount();
 
-        // Pass 2: dedup rows where uuid IS NOT NULL — keep the one with the
-        // most ports in raw_json, tie-break by lowest id.
+        // Pass 2: dedup rows where uuid IS NOT NULL — keep the real API row
+        // (uuid IS NOT NULL) over a stub, tie-break by lowest id. This mirrors
+        // the container-side UserVehicleService::getAllVehicles() tiebreaker.
+        // The old `jsonb_array_length(raw_json->'ports')` tiebreaker is gone —
+        // ports are no longer fetched/stored (raw_json slimmed for perf).
         $sql = "WITH ranked AS (
                     SELECT id, ROW_NUMBER() OVER (
                         PARTITION BY name
-                        ORDER BY jsonb_array_length(COALESCE(raw_json->'ports', '[]'::jsonb)) DESC, id ASC
+                        ORDER BY (uuid IS NOT NULL) DESC, id ASC
                     ) AS rn
                     FROM scw_vehicles
                     WHERE uuid IS NOT NULL
@@ -753,26 +757,6 @@ class ScwService
             if ($row !== null && $this->upsertRow($table, $row)) {
                 $imported++;
             }
-
-            // For vehicles: fetch the detailed record (includes full ports with
-            // sub-ports + equipped item stats like DPS, shield HP, power output).
-            // The paginated list only has lightweight port metadata.
-            // The detail endpoint is /api/vehicles/{uuid}.
-            if ($endpointKey === 'vehicles' && !empty($item['uuid'])) {
-                $detailUrl = self::API_BASE . '/vehicles/' . rawurlencode($item['uuid']);
-                try {
-                    $detailResponse = $this->httpGet($detailUrl);
-                    $detailData = json_decode($detailResponse, true);
-                    if ($detailData && isset($detailData['data']) && is_array($detailData['data'])) {
-                        $detailRow = $this->mapApiItem($detailData['data'], $endpointKey);
-                        if ($detailRow !== null) {
-                            $this->upsertRow($table, $detailRow);
-                        }
-                    }
-                } catch (Exception $e) {
-                    // Silently skip detail fetch failures — the list item is already upserted
-                }
-            }
         }
 
         return ['imported' => $imported, 'meta_last_page' => $lastPage];
@@ -800,6 +784,15 @@ class ScwService
         if (!$uuid) {
             return null;
         }
+
+        // Strip the heavy `ports` and `components` arrays before storing
+        // raw_json. The per-vehicle detail fetch (which populated full ports
+        // with sub-ports + equipped item stats) was removed for performance —
+        // no app code reads ports/components for loadouts (loadouts now use an
+        // Erkul.games URL link). The `loaner` array and all other lightweight
+        // fields are kept. This shrinks the TOAST payload from ~68 KB to a few
+        // hundred bytes per row.
+        unset($item['ports'], $item['components']);
 
         // Common: store raw JSON + photo URL
         $row = [
@@ -977,7 +970,16 @@ class ScwService
             'msrp'              => $item['msrp'] ?? null,
             'pledge_url'        => $item['pledge_url'] ?? null,
             'loaner_uuids'      => json_encode($loanerUuids, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
-            'raw_json'          => json_encode($item, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+            // Strip heavy arrays not needed by the app (mirrors mapApiItem).
+            // Ship-matrix stubs generally lack ports/components, but strip
+            // defensively in case the API ever includes them.
+            'raw_json'          => json_encode(
+                (static function () use ($item) {
+                    unset($item['ports'], $item['components']);
+                    return $item;
+                })(),
+                JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES
+            ),
             'updated_at'        => date('c'),
         ];
     }
@@ -1311,9 +1313,10 @@ class ScwService
         // Deduplicate scw_vehicles in the container DB: when the SCW API
         // changes a vehicle's UUID, the propagation inserts a new row (new
         // UUID) instead of updating the old one (old UUID). This leaves
-        // duplicate rows by name. The dedup keeps the row with the most ports
-        // and redirects users_vehicles + vehicle_loadouts FK references to
-        // the keeper before deleting the victims.
+        // duplicate rows by name. The dedup keeps the real API row (uuid IS
+        // NOT NULL, tie-break by lowest id) and redirects users_vehicles +
+        // vehicle_loadouts FK references to the keeper before deleting the
+        // victims.
         try {
             $dedupSql = $this->buildVehicleDedupSql();
             $dedupResult = $this->dockerExecPsql($containerName, $dbName, $dedupSql);
@@ -1483,9 +1486,10 @@ class ScwService
         // Deduplicate scw_vehicles in the target DB: when the SCW API
         // changes a vehicle's UUID, the propagation inserts a new row (new
         // UUID) instead of updating the old one (old UUID). This leaves
-        // duplicate rows by name. The dedup keeps the row with the most ports
-        // and redirects users_vehicles + vehicle_loadouts FK references to
-        // the keeper before deleting the victims.
+        // duplicate rows by name. The dedup keeps the real API row (uuid IS
+        // NOT NULL, tie-break by lowest id) and redirects users_vehicles +
+        // vehicle_loadouts FK references to the keeper before deleting the
+        // victims.
         try {
             $this->deduplicateVehiclesInTarget($targetDb);
         } catch (\Throwable $e) {
@@ -1809,7 +1813,8 @@ class ScwService
      *      FK references in users_vehicles or vehicle_loadouts are skipped
      *      (left in place for a separate data fix) to avoid FK violations.
      *   2. Identifies duplicate groups (same name, multiple non-null uuids)
-     *   3. For each group, picks the keeper (most ports in raw_json->'ports')
+     *   3. For each group, picks the keeper (real API row: uuid IS NOT NULL,
+     *      tie-break by lowest id — ports are no longer stored in raw_json)
      *   4. Redirects users_vehicles.vehicle FK references to the keeper
      *   5. Redirects vehicle_loadouts.vehicle_id FK references to the keeper
      *      (deleting conflicting loadouts that would violate the UNIQUE
@@ -1895,7 +1900,7 @@ SELECT id, name FROM (
     SELECT id, name,
         ROW_NUMBER() OVER (
             PARTITION BY name
-            ORDER BY jsonb_array_length(COALESCE(raw_json->'ports', '[]'::jsonb)) DESC, id ASC
+            ORDER BY (uuid IS NOT NULL) DESC, id ASC
         ) AS rn
     FROM scw_vehicles
     WHERE uuid IS NOT NULL
@@ -1906,7 +1911,7 @@ SELECT id, name FROM (
     SELECT id, name,
         ROW_NUMBER() OVER (
             PARTITION BY name
-            ORDER BY jsonb_array_length(COALESCE(raw_json->'ports', '[]'::jsonb)) DESC, id ASC
+            ORDER BY (uuid IS NOT NULL) DESC, id ASC
         ) AS rn
     FROM scw_vehicles
     WHERE uuid IS NOT NULL

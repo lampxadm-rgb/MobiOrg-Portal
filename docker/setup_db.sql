@@ -664,6 +664,26 @@ ALTER SEQUENCE public.login_security_id_seq OWNER TO postgres;
 
 ALTER SEQUENCE public.login_security_id_seq OWNED BY public.login_security.id;
 
+CREATE TABLE public.merchant_price (
+    id integer NOT NULL,
+    asset_id bigint NOT NULL,
+    auec integer
+);
+
+ALTER TABLE public.merchant_price OWNER TO postgres;
+
+CREATE SEQUENCE public.merchant_price_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+ALTER SEQUENCE public.merchant_price_id_seq OWNER TO postgres;
+
+ALTER SEQUENCE public.merchant_price_id_seq OWNED BY public.merchant_price.id;
+
 CREATE TABLE public.notifications (
     id integer NOT NULL,
     user_id integer,
@@ -916,13 +936,6 @@ CREATE TABLE public.scw_shipmatrix_vehicles (
 );
 
 ALTER TABLE public.scw_shipmatrix_vehicles OWNER TO postgres;
-
-CREATE TABLE public.scw_vehicle_loaners (
-    vehicle_uuid uuid NOT NULL,
-    loaner_uuid uuid NOT NULL
-);
-
-ALTER TABLE public.scw_vehicle_loaners OWNER TO postgres;
 
 CREATE TABLE public.scw_vehicles (
     id integer NOT NULL,
@@ -1193,6 +1206,8 @@ ALTER TABLE ONLY public.loadouts_fps ALTER COLUMN id SET DEFAULT nextval('public
 
 ALTER TABLE ONLY public.login_security ALTER COLUMN id SET DEFAULT nextval('public.login_security_id_seq'::regclass);
 
+ALTER TABLE ONLY public.merchant_price ALTER COLUMN id SET DEFAULT nextval('public.merchant_price_id_seq'::regclass);
+
 ALTER TABLE ONLY public.notifications ALTER COLUMN id SET DEFAULT nextval('public.notifications_id_seq'::regclass);
 
 ALTER TABLE ONLY public.operations ALTER COLUMN id SET DEFAULT nextval('public.operations_id_seq'::regclass);
@@ -1282,6 +1297,12 @@ ALTER TABLE ONLY public.loadouts_fps
 ALTER TABLE ONLY public.login_security
     ADD CONSTRAINT login_security_pkey PRIMARY KEY (id);
 
+ALTER TABLE ONLY public.merchant_price
+    ADD CONSTRAINT merchant_price_asset_id_key UNIQUE (asset_id);
+
+ALTER TABLE ONLY public.merchant_price
+    ADD CONSTRAINT merchant_price_pkey PRIMARY KEY (id);
+
 ALTER TABLE ONLY public.notifications
     ADD CONSTRAINT notifications_pkey PRIMARY KEY (id);
 
@@ -1329,9 +1350,6 @@ ALTER TABLE ONLY public.scw_manufacturers
 
 ALTER TABLE ONLY public.scw_shipmatrix_vehicles
     ADD CONSTRAINT scw_shipmatrix_vehicles_pkey PRIMARY KEY (shipmatrix_id);
-
-ALTER TABLE ONLY public.scw_vehicle_loaners
-    ADD CONSTRAINT scw_vehicle_loaners_pkey PRIMARY KEY (vehicle_uuid, loaner_uuid);
 
 ALTER TABLE ONLY public.scw_vehicles
     ADD CONSTRAINT scw_vehicles_pkey PRIMARY KEY (id);
@@ -1577,6 +1595,9 @@ ALTER TABLE ONLY public.operations
 
 ALTER TABLE ONLY public.loadouts_fps
     ADD CONSTRAINT loadouts_fps_creator_id_fkey FOREIGN KEY (creator_id) REFERENCES public.users(id) ON DELETE SET NULL;
+
+ALTER TABLE ONLY public.merchant_price
+    ADD CONSTRAINT merchant_price_asset_fk FOREIGN KEY (asset_id) REFERENCES public.assets(id) ON DELETE CASCADE;
 
 ALTER TABLE ONLY public.notifications
     ADD CONSTRAINT notifications_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;

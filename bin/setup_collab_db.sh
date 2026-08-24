@@ -46,6 +46,15 @@ else
     echo "WARNING: Event shares schema not found: $EVENT_SHARES_FILE (skipping)"
 fi
 
+# Apply cross-org trading schema (extension to the base collab schema)
+TRADING_FILE="$(dirname "$0")/../migration/collab_trading.sql"
+if [ -f "$TRADING_FILE" ]; then
+    echo "Applying cross-org trading schema from $TRADING_FILE..."
+    sudo -u postgres psql -d "$DB_NAME" -v ON_ERROR_STOP=1 -f "$TRADING_FILE"
+else
+    echo "WARNING: Trading schema not found: $TRADING_FILE (skipping)"
+fi
+
 echo ""
 echo "Done. collab_db is ready."
 echo "Ensure portal/.env has COLLAB_DB_NAME=collab_db (falls back to DB_* for host/user/password)."

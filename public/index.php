@@ -223,6 +223,7 @@ $routes = [
     // (port 82 only) and requireRegistryKey() auth.
     'POST /api/registry/collab/requests' => [\App\Controller\Api\CollabController::class, 'createRequest'],
     'POST /api/registry/collab/events/share' => [\App\Controller\Api\CollabController::class, 'createEventShare'],
+    'POST /api/registry/collab/trade/orders' => [\App\Controller\Api\CollabController::class, 'createTradeOrder'],
 
     // --- ORG MANAGEMENT ---
     'GET /orgs'         => [\App\Controller\OrgController::class, 'index'],
@@ -451,6 +452,51 @@ $dynamicRoutes = [
     // does not shadow them.
     '#^GET /api/registry/collab/events/(\d+)$#' => [
         \App\Controller\Api\CollabController::class, 'getEventShareDetail',
+        fn($m) => [$m[1]],
+    ],
+
+    // --- Cross-Org Merchant Trading ---
+
+    // POST /api/registry/collab/trade/listings/{org_id} — push listings
+    '#^POST /api/registry/collab/trade/listings/(\d+)$#' => [
+        \App\Controller\Api\CollabController::class, 'pushTradeListings',
+        fn($m) => [$m[1]],
+    ],
+    // GET /api/registry/collab/trade/listings/{org_id} — browse listings
+    '#^GET /api/registry/collab/trade/listings/(\d+)$#' => [
+        \App\Controller\Api\CollabController::class, 'getTradeListings',
+        fn($m) => [$m[1]],
+    ],
+    // GET /api/registry/collab/trade/listing/{listing_id} — single listing
+    '#^GET /api/registry/collab/trade/listing/(\d+)$#' => [
+        \App\Controller\Api\CollabController::class, 'getTradeListing',
+        fn($m) => [$m[1]],
+    ],
+    // GET /api/registry/collab/trade/orders/incoming/{org_id}
+    '#^GET /api/registry/collab/trade/orders/incoming/(\d+)$#' => [
+        \App\Controller\Api\CollabController::class, 'listIncomingTradeOrders',
+        fn($m) => [$m[1]],
+    ],
+    // GET /api/registry/collab/trade/orders/outgoing/{org_id}
+    '#^GET /api/registry/collab/trade/orders/outgoing/(\d+)$#' => [
+        \App\Controller\Api\CollabController::class, 'listOutgoingTradeOrders',
+        fn($m) => [$m[1]],
+    ],
+    // POST /api/registry/collab/trade/orders/{order_id}/status
+    '#^POST /api/registry/collab/trade/orders/(\d+)/status$#' => [
+        \App\Controller\Api\CollabController::class, 'updateTradeOrderStatus',
+        fn($m) => [$m[1]],
+    ],
+    // GET /api/registry/collab/trade/orders/count/{org_id}
+    '#^GET /api/registry/collab/trade/orders/count/(\d+)$#' => [
+        \App\Controller\Api\CollabController::class, 'countIncomingTradeOrders',
+        fn($m) => [$m[1]],
+    ],
+    // GET /api/registry/collab/trade/orders/{order_id} — single order detail.
+    // IMPORTANT: must come AFTER the suffixed routes above (status, count,
+    // incoming, outgoing) so the bare (\d+)$ pattern does not shadow them.
+    '#^GET /api/registry/collab/trade/orders/(\d+)$#' => [
+        \App\Controller\Api\CollabController::class, 'getTradeOrder',
         fn($m) => [$m[1]],
     ],
     // GET /org/{id} — org detail
