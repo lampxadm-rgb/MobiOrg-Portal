@@ -45,3 +45,21 @@ UPDATE scw_vehicles
 -- Loaners are now sourced from scw_vehicles.raw_json->'loaner'. The table was
 -- removed from setup_db.sql (new DBs) — this drops it from existing DBs.
 DROP TABLE IF EXISTS scw_vehicle_loaners;
+
+-- =============================================================================
+-- (2026-08-24) Add portal_order_id column to operations
+-- =============================================================================
+-- Stores the portal (collab_db) trade order ID for CROSS_ORG_PURCHASE /
+-- CROSS_ORG_SALE operations. Previously only embedded in operations.description
+-- text. Idempotent.
+ALTER TABLE operations ADD COLUMN IF NOT EXISTS portal_order_id INTEGER;
+
+-- =============================================================================
+-- (2026-08-25) Independent confirmations for cross-org trade orders
+-- =============================================================================
+-- NOTE: These columns live in collab_db (a separate database on the host),
+-- NOT in the per-org container DB. This SQL is for container DBs only and
+-- is a no-op there (no collab_trade_orders table). The actual migration is
+-- applied to collab_db on the host via portal/migration/
+-- collab_trade_independent_confirmations.sql.
+-- Included here for documentation completeness.

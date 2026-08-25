@@ -881,6 +881,56 @@ class CollabController extends Controller
         $this->jsonResponse(['count' => $this->collabService->countIncomingTradeOrders($id)]);
     }
 
+    /**
+     * POST /api/registry/collab/trade/orders/{order_id}/confirm-receipt
+     *
+     * Buyer confirms asset receipt. Body (JSON): { org_id }
+     * The portal sets buyer_receipt_confirmed=true and determines the final
+     * status based on whether the seller has already confirmed aUEC.
+     */
+    public function confirmTradeOrderReceipt(string $orderId): void
+    {
+        if ($orderId === '' || !ctype_digit($orderId)) {
+            $this->jsonResponse(['error' => trans('collab.errors.trade_order_not_found')], 400);
+        }
+        $body = $this->readJsonBody();
+        $orgId = (int)($body['org_id'] ?? 0);
+        if ($orgId <= 0) {
+            $this->jsonResponse(['error' => trans('collab.errors.invalid_org_id')], 400);
+        }
+        try {
+            $result = $this->collabService->confirmTradeOrderReceipt((int)$orderId, $orgId);
+            $this->jsonResponse($result);
+        } catch (\InvalidArgumentException $e) {
+            $this->jsonResponse(['error' => trans($e->getMessage())], 400);
+        }
+    }
+
+    /**
+     * POST /api/registry/collab/trade/orders/{order_id}/confirm-auec
+     *
+     * Seller confirms aUEC receipt. Body (JSON): { org_id }
+     * The portal sets seller_auec_confirmed=true and determines the final
+     * status based on whether the buyer has already confirmed receipt.
+     */
+    public function confirmTradeOrderAuec(string $orderId): void
+    {
+        if ($orderId === '' || !ctype_digit($orderId)) {
+            $this->jsonResponse(['error' => trans('collab.errors.trade_order_not_found')], 400);
+        }
+        $body = $this->readJsonBody();
+        $orgId = (int)($body['org_id'] ?? 0);
+        if ($orgId <= 0) {
+            $this->jsonResponse(['error' => trans('collab.errors.invalid_org_id')], 400);
+        }
+        try {
+            $result = $this->collabService->confirmTradeOrderAuec((int)$orderId, $orgId);
+            $this->jsonResponse($result);
+        } catch (\InvalidArgumentException $e) {
+            $this->jsonResponse(['error' => trans($e->getMessage())], 400);
+        }
+    }
+
     // -------------------------------------------------------------------------
     // Helpers
     // -------------------------------------------------------------------------

@@ -487,6 +487,18 @@ $dynamicRoutes = [
         \App\Controller\Api\CollabController::class, 'updateTradeOrderStatus',
         fn($m) => [$m[1]],
     ],
+    // POST /api/registry/collab/trade/orders/{order_id}/confirm-receipt
+    // Buyer confirms asset receipt (independent confirmation system).
+    '#^POST /api/registry/collab/trade/orders/(\d+)/confirm-receipt$#' => [
+        \App\Controller\Api\CollabController::class, 'confirmTradeOrderReceipt',
+        fn($m) => [$m[1]],
+    ],
+    // POST /api/registry/collab/trade/orders/{order_id}/confirm-auec
+    // Seller confirms aUEC receipt (independent confirmation system).
+    '#^POST /api/registry/collab/trade/orders/(\d+)/confirm-auec$#' => [
+        \App\Controller\Api\CollabController::class, 'confirmTradeOrderAuec',
+        fn($m) => [$m[1]],
+    ],
     // GET /api/registry/collab/trade/orders/count/{org_id}
     '#^GET /api/registry/collab/trade/orders/count/(\d+)$#' => [
         \App\Controller\Api\CollabController::class, 'countIncomingTradeOrders',

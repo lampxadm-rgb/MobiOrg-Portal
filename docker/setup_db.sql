@@ -717,7 +717,8 @@ CREATE TABLE public.operations (
     updated_at timestamp without time zone DEFAULT CURRENT_TIMESTAMP,
     manager_role character varying(50) DEFAULT NULL::character varying,
     manager_user_id integer,
-    source_operation_id integer
+    source_operation_id integer,
+    portal_order_id integer
 );
 
 ALTER TABLE public.operations OWNER TO postgres;

@@ -2231,11 +2231,12 @@ class CollabService
                  SET notified_at = NOW()
                  WHERE to_org_id = :org_id
                    AND notified_at IS NULL
-                   AND status IN ('pending', 'approved', 'receipt_confirmed')
+                   AND status IN ('pending', 'approved', 'receipt_confirmed', 'auec_confirmed')
                  RETURNING id, listing_id, from_org_id, to_org_id, quantity,
                            auec_unit_price, pay_with_credits, pay_with_auec,
                            notes, status, buyer_local_op_id, seller_local_op_id,
-                           buyer_sc_handle, seller_sc_handle, notified_at, created_at"
+                           buyer_sc_handle, seller_sc_handle, notified_at, created_at,
+                           buyer_receipt_confirmed, seller_auec_confirmed"
             );
             $stmt->execute([':org_id' => $orgId]);
             $rows = $stmt->fetchAll();
@@ -2244,10 +2245,11 @@ class CollabService
                 "SELECT id, listing_id, from_org_id, to_org_id, quantity,
                         auec_unit_price, pay_with_credits, pay_with_auec,
                         notes, status, buyer_local_op_id, seller_local_op_id,
-                        buyer_sc_handle, seller_sc_handle, notified_at, created_at
+                        buyer_sc_handle, seller_sc_handle, notified_at, created_at,
+                        buyer_receipt_confirmed, seller_auec_confirmed
                  FROM collab_trade_orders
                  WHERE to_org_id = :org_id
-                   AND status IN ('pending', 'approved', 'receipt_confirmed')
+                   AND status IN ('pending', 'approved', 'receipt_confirmed', 'auec_confirmed')
                  ORDER BY created_at DESC"
             );
             $stmt->execute([':org_id' => $orgId]);
@@ -2269,7 +2271,8 @@ class CollabService
             "SELECT id, listing_id, from_org_id, to_org_id, quantity,
                     auec_unit_price, pay_with_credits, pay_with_auec,
                     notes, status, buyer_local_op_id, seller_local_op_id,
-                    buyer_sc_handle, seller_sc_handle, notified_at, created_at
+                    buyer_sc_handle, seller_sc_handle, notified_at, created_at,
+                    buyer_receipt_confirmed, seller_auec_confirmed
              FROM collab_trade_orders
              WHERE from_org_id = :org_id
              ORDER BY created_at DESC"
@@ -2293,7 +2296,7 @@ class CollabService
      */
     public function updateTradeOrderStatus(int $orderId, int $orgId, string $status, ?string $localOpId = null, ?string $scHandle = null): array
     {
-        $validStatuses = ['pending', 'approved', 'receipt_confirmed', 'completed', 'cancelled', 'denied'];
+        $validStatuses = ['pending', 'approved', 'receipt_confirmed', 'auec_confirmed', 'completed', 'cancelled', 'denied'];
         if (!in_array($status, $validStatuses, true)) {
             throw new \InvalidArgumentException('collab.errors.trade_invalid_status');
         }
@@ -2351,6 +2354,105 @@ class CollabService
     }
 
     /**
+     * Buyer confirms asset receipt — sets buyer_receipt_confirmed=true.
+     *
+     * The buyer (from_org_id) calls this after receiving the asset in-game.
+     * If the seller has already confirmed aUEC (seller_auec_confirmed=true),
+     * the order status becomes 'completed'. Otherwise it becomes
+     * 'receipt_confirmed' (buyer confirmed, awaiting seller aUEC).
+     *
+     * Only valid when the order is in a non-terminal state (approved,
+     * receipt_confirmed, or auec_confirmed).
+     *
+     * @param int $orderId The portal order id
+     * @param int $orgId   The calling org id (must be the buyer)
+     * @return array{success: bool, status: string}
+     */
+    public function confirmTradeOrderReceipt(int $orderId, int $orgId): array
+    {
+        $pdo = $this->collabDb()->getConnection();
+        $order = $this->getRawTradeOrder($orderId);
+        if ($order === null) {
+            throw new \InvalidArgumentException('collab.errors.trade_order_not_found');
+        }
+
+        $isBuyer = (int)$order['from_org_id'] === $orgId;
+        if (!$isBuyer) {
+            throw new \InvalidArgumentException('collab.errors.trade_not_authorized');
+        }
+
+        $currentStatus = $order['status'];
+        $validStatuses = ['approved', 'receipt_confirmed', 'auec_confirmed'];
+        if (!in_array($currentStatus, $validStatuses, true)) {
+            throw new \InvalidArgumentException('collab.errors.trade_invalid_status');
+        }
+
+        $sellerConfirmed = (bool)($order['seller_auec_confirmed'] ?? false);
+        $newStatus = $sellerConfirmed ? 'completed' : 'receipt_confirmed';
+
+        $stmt = $pdo->prepare(
+            'UPDATE collab_trade_orders
+             SET buyer_receipt_confirmed = true,
+                 status = :status,
+                 updated_at = NOW()
+             WHERE id = :id'
+        );
+        $stmt->execute([':id' => $orderId, ':status' => $newStatus]);
+
+        return ['success' => true, 'status' => $newStatus];
+    }
+
+    /**
+     * Seller confirms aUEC receipt — sets seller_auec_confirmed=true.
+     *
+     * The seller (to_org_id) calls this after receiving the aUEC payment
+     * in-game. If the buyer has already confirmed asset receipt
+     * (buyer_receipt_confirmed=true), the order status becomes 'completed'.
+     * Otherwise it becomes 'auec_confirmed' (seller confirmed, awaiting
+     * buyer receipt).
+     *
+     * Only valid when the order is in a non-terminal state (approved,
+     * receipt_confirmed, or auec_confirmed).
+     *
+     * @param int $orderId The portal order id
+     * @param int $orgId   The calling org id (must be the seller)
+     * @return array{success: bool, status: string}
+     */
+    public function confirmTradeOrderAuec(int $orderId, int $orgId): array
+    {
+        $pdo = $this->collabDb()->getConnection();
+        $order = $this->getRawTradeOrder($orderId);
+        if ($order === null) {
+            throw new \InvalidArgumentException('collab.errors.trade_order_not_found');
+        }
+
+        $isSeller = (int)$order['to_org_id'] === $orgId;
+        if (!$isSeller) {
+            throw new \InvalidArgumentException('collab.errors.trade_not_authorized');
+        }
+
+        $currentStatus = $order['status'];
+        $validStatuses = ['approved', 'receipt_confirmed', 'auec_confirmed'];
+        if (!in_array($currentStatus, $validStatuses, true)) {
+            throw new \InvalidArgumentException('collab.errors.trade_invalid_status');
+        }
+
+        $buyerConfirmed = (bool)($order['buyer_receipt_confirmed'] ?? false);
+        $newStatus = $buyerConfirmed ? 'completed' : 'auec_confirmed';
+
+        $stmt = $pdo->prepare(
+            'UPDATE collab_trade_orders
+             SET seller_auec_confirmed = true,
+                 status = :status,
+                 updated_at = NOW()
+             WHERE id = :id'
+        );
+        $stmt->execute([':id' => $orderId, ':status' => $newStatus]);
+
+        return ['success' => true, 'status' => $newStatus];
+    }
+
+    /**
      * Count incoming (unnotified) trade orders for an org.
      */
     public function countIncomingTradeOrders(int $orgId): int
@@ -2360,7 +2462,7 @@ class CollabService
             "SELECT COUNT(*) FROM collab_trade_orders
              WHERE to_org_id = :org_id
                AND notified_at IS NULL
-               AND status IN ('pending', 'approved', 'receipt_confirmed')"
+               AND status IN ('pending', 'approved', 'receipt_confirmed', 'auec_confirmed')"
         );
         $stmt->execute([':org_id' => $orgId]);
         return (int)$stmt->fetchColumn();
@@ -2390,7 +2492,8 @@ class CollabService
             'SELECT id, listing_id, from_org_id, to_org_id, quantity,
                     auec_unit_price, pay_with_credits, pay_with_auec,
                     notes, status, buyer_local_op_id, seller_local_op_id,
-                    buyer_sc_handle, seller_sc_handle, notified_at, created_at
+                    buyer_sc_handle, seller_sc_handle, notified_at, created_at,
+                    buyer_receipt_confirmed, seller_auec_confirmed
              FROM collab_trade_orders WHERE id = :id'
         );
         $stmt->execute([':id' => $orderId]);
@@ -2423,10 +2526,12 @@ class CollabService
             'status'             => $row['status'],
             'buyer_local_op_id'  => $row['buyer_local_op_id'],
             'seller_local_op_id' => $row['seller_local_op_id'],
-            'buyer_sc_handle'    => $row['buyer_sc_handle'],
-            'seller_sc_handle'   => $row['seller_sc_handle'],
-            'notified_at'        => $row['notified_at'],
-            'created_at'         => $row['created_at'],
+            'buyer_sc_handle'       => $row['buyer_sc_handle'],
+            'seller_sc_handle'      => $row['seller_sc_handle'],
+            'notified_at'           => $row['notified_at'],
+            'created_at'            => $row['created_at'],
+            'buyer_receipt_confirmed' => (bool)($row['buyer_receipt_confirmed'] ?? false),
+            'seller_auec_confirmed'   => (bool)($row['seller_auec_confirmed'] ?? false),
         ];
     }
 }
