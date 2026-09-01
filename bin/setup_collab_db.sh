@@ -55,6 +55,24 @@ else
     echo "WARNING: Trading schema not found: $TRADING_FILE (skipping)"
 fi
 
+# Apply trade independent confirmations (auec_confirmed / receipt_confirmed flags)
+TRADE_CONFIRMATIONS_FILE="$(dirname "$0")/../migration/collab_trade_independent_confirmations.sql"
+if [ -f "$TRADE_CONFIRMATIONS_FILE" ]; then
+    echo "Applying trade confirmations schema from $TRADE_CONFIRMATIONS_FILE..."
+    sudo -u postgres psql -d "$DB_NAME" -v ON_ERROR_STOP=1 -f "$TRADE_CONFIRMATIONS_FILE"
+else
+    echo "WARNING: Trade confirmations schema not found: $TRADE_CONFIRMATIONS_FILE (skipping)"
+fi
+
+# Apply trade order items (multi-item / cart orders)
+TRADE_ITEMS_FILE="$(dirname "$0")/../migration/collab_trade_order_items.sql"
+if [ -f "$TRADE_ITEMS_FILE" ]; then
+    echo "Applying trade order items schema from $TRADE_ITEMS_FILE..."
+    sudo -u postgres psql -d "$DB_NAME" -v ON_ERROR_STOP=1 -f "$TRADE_ITEMS_FILE"
+else
+    echo "WARNING: Trade order items schema not found: $TRADE_ITEMS_FILE (skipping)"
+fi
+
 echo ""
 echo "Done. collab_db is ready."
 echo "Ensure portal/.env has COLLAB_DB_NAME=collab_db (falls back to DB_* for host/user/password)."

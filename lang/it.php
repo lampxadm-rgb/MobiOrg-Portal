@@ -490,4 +490,7 @@ return [
     'collab.errors.trade_quantity_exceeds_available' => 'La quantità richiesta supera la disponibilità.',
     'collab.errors.trade_invalid_status' => 'Stato ordine non valido.',
     'collab.errors.trade_not_authorized' => 'La tua organizzazione non è autorizzata a modificare questo ordine.',
+    'collab.errors.trade_items_required' => 'L\'ordine deve contenere almeno un articolo.',
+    'collab.errors.trade_items_multiple_sellers' => 'Tutti gli articoli dell\'ordine devono provenire dalla stessa organizzazione.',
+    'collab.errors.trade_items_invalid' => 'Quantità articolo non valida nella conferma dell\'ordine.',
 ];

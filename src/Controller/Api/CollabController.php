@@ -778,7 +778,11 @@ class CollabController extends Controller
      *
      * Body (JSON): { from_org_id, listing_id, quantity, auec_unit_price,
      *                pay_with_credits, pay_with_auec, notes,
-     *                buyer_sc_handle, buyer_local_op_id }
+     *                buyer_sc_handle, buyer_local_op_id, items }
+     * items: [{ listing_id: int, quantity: float, unit_price?: int }, ...]
+     *        (all items must be from the SAME seller org — one cart per org.
+     *         Legacy single-item callers may pass the flat listing_id +
+     *         quantity fields instead.)
      */
     public function createTradeOrder(): void
     {
@@ -821,7 +825,8 @@ class CollabController extends Controller
     /**
      * POST /api/registry/collab/trade/orders/{order_id}/status
      *
-     * Body (JSON): { org_id, status, local_op_id?, sc_handle? }
+     * Body (JSON): { org_id, status, local_op_id?, sc_handle?, items? }
+     * items (on approve): [{ id: int, confirmed_quantity: float }, ...]
      */
     public function updateTradeOrderStatus(string $orderId): void
     {
@@ -836,6 +841,7 @@ class CollabController extends Controller
         $status = trim((string)($body['status'] ?? ''));
         $localOpId = isset($body['local_op_id']) ? trim((string)$body['local_op_id']) : null;
         $scHandle = isset($body['sc_handle']) ? trim((string)$body['sc_handle']) : null;
+        $items = isset($body['items']) && is_array($body['items']) ? $body['items'] : null;
         if ($localOpId === '') {
             $localOpId = null;
         }
@@ -849,7 +855,8 @@ class CollabController extends Controller
                 $orgId,
                 $status,
                 $localOpId,
-                $scHandle
+                $scHandle,
+                $items
             );
             $this->jsonResponse($result);
         } catch (\InvalidArgumentException $e) {

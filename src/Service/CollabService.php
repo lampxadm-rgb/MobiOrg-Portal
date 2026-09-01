@@ -2122,9 +2122,18 @@ class CollabService
     }
 
     /**
-     * Create a trade order (buyer requests to purchase from a listing).
+     * Create a trade order (buyer requests to purchase from one seller org).
      *
-     * @param array $data from_org_id, listing_id, quantity, auec_unit_price,
+     * Supports the multi-item (cart) model: $data['items'] is a non-empty
+     * array of ['listing_id' => int, 'quantity' => float, 'unit_price' => ?int].
+     * All items must belong to the SAME seller org (one cart per org).
+     * Each item's asset snapshot is FROZEN at creation time into
+     * collab_trade_order_items — later listing re-pushes never mutate it.
+     *
+     * Legacy single-item callers may omit 'items' and pass the flat
+     * listing_id/quantity/auec_unit_price fields (converted to one item).
+     *
+     * @param array $data from_org_id, items (or legacy listing_id+quantity),
      *                    pay_with_credits, pay_with_auec, notes,
      *                    buyer_sc_handle (string|null), buyer_local_op_id (string)
      * @return array{order_id: int}
@@ -2136,15 +2145,64 @@ class CollabService
             throw new \InvalidArgumentException('collab.errors.org_not_active');
         }
 
-        $listingId = (int)($data['listing_id'] ?? 0);
-        $listing = $this->getTradeListing($listingId);
-        if ($listing === null) {
-            throw new \InvalidArgumentException('collab.errors.trade_listing_not_found');
+        // --- Normalize items (cart model with legacy single-item fallback) ---
+        $rawItems = $data['items'] ?? null;
+        if (!is_array($rawItems) || count($rawItems) === 0) {
+            // Legacy single-item payload → synthesize one item
+            $legacyListingId = (int)($data['listing_id'] ?? 0);
+            $legacyQty = isset($data['quantity']) ? (float)$data['quantity'] : 0.0;
+            if ($legacyListingId <= 0 || $legacyQty <= 0) {
+                throw new \InvalidArgumentException('collab.errors.trade_items_required');
+            }
+            $rawItems = [['listing_id' => $legacyListingId, 'quantity' => $legacyQty]];
         }
 
-        $toOrgId = $listing['org']['id'];
-        if ($toOrgId === $fromOrgId) {
-            throw new \InvalidArgumentException('collab.errors.cannot_request_self');
+        // Resolve every listing up-front (also determines the seller org)
+        $items = [];
+        $toOrgId = 0;
+        foreach ($rawItems as $raw) {
+            $listingId = (int)($raw['listing_id'] ?? 0);
+            $listing = $this->getTradeListing($listingId);
+            if ($listing === null) {
+                throw new \InvalidArgumentException('collab.errors.trade_listing_not_found');
+            }
+
+            $sellerOrgId = $listing['org']['id'];
+            if ($sellerOrgId === $fromOrgId) {
+                throw new \InvalidArgumentException('collab.errors.cannot_request_self');
+            }
+            // All items must come from the SAME seller org (one cart per org)
+            if ($toOrgId === 0) {
+                $toOrgId = $sellerOrgId;
+            } elseif ($toOrgId !== $sellerOrgId) {
+                throw new \InvalidArgumentException('collab.errors.trade_items_multiple_sellers');
+            }
+
+            $quantity = (float)($raw['quantity'] ?? 0);
+            if ($quantity <= 0) {
+                throw new \InvalidArgumentException('collab.errors.trade_invalid_quantity');
+            }
+
+            $snapshot = $listing['asset_snapshot'];
+            $availableQty = (float)($snapshot['quantity'] ?? 0);
+            if ($quantity > $availableQty) {
+                throw new \InvalidArgumentException('collab.errors.trade_quantity_exceeds_available');
+            }
+
+            // Unit price: explicit from buyer (frozen cart price) or live listing price
+            $unitPrice = (int)($raw['unit_price'] ?? ($snapshot['auec_price'] ?? 0));
+
+            $items[] = [
+                'listing_id' => $listingId,
+                'asset_ref'  => $listing['asset_ref'] ?? '',
+                'snapshot'   => $snapshot,
+                'quantity'   => $quantity,
+                'unit_price' => $unitPrice,
+            ];
+        }
+
+        if (count($items) === 0) {
+            throw new \InvalidArgumentException('collab.errors.trade_items_required');
         }
 
         // Validate buyer is in seller's discovery (seller must be visible to buyer)
@@ -2159,18 +2217,15 @@ class CollabService
             throw new \InvalidArgumentException('collab.errors.trade_not_enabled');
         }
 
-        $quantity = (float)($data['quantity'] ?? 0);
-        if ($quantity <= 0) {
-            throw new \InvalidArgumentException('collab.errors.trade_invalid_quantity');
+        // Order-level totals (for legacy fields + buyer display)
+        $totalQty = 0.0;
+        $totalAuec = 0;
+        foreach ($items as $item) {
+            $totalQty += $item['quantity'];
+            $totalAuec += (int)round($item['unit_price'] * $item['quantity']);
         }
+        $firstItem = $items[0];
 
-        $snapshot = $listing['asset_snapshot'];
-        $availableQty = (float)($snapshot['quantity'] ?? 0);
-        if ($quantity > $availableQty) {
-            throw new \InvalidArgumentException('collab.errors.trade_quantity_exceeds_available');
-        }
-
-        $auecUnitPrice = (int)($data['auec_unit_price'] ?? ($snapshot['auec_price'] ?? 0));
         $payWithCredits = (bool)($data['pay_with_credits'] ?? false);
         $payWithAuec = (bool)($data['pay_with_auec'] ?? false);
         $notes = trim((string)($data['notes'] ?? ''));
@@ -2184,33 +2239,60 @@ class CollabService
         $buyerLocalOpId = trim((string)($data['buyer_local_op_id'] ?? ''));
 
         $pdo = $this->collabDb()->getConnection();
-        $stmt = $pdo->prepare(
-            'INSERT INTO collab_trade_orders
-                (listing_id, from_org_id, to_org_id, quantity, auec_unit_price,
-                 pay_with_credits, pay_with_auec, notes, status,
-                 buyer_local_op_id, buyer_sc_handle, created_at)
-             VALUES (:listing_id, :from, :to, :qty, :auec_price,
-                     :pay_credits, :pay_auec, :notes, :pending,
-                     :buyer_op, :buyer_handle, NOW())
-             RETURNING id'
-        );
-        $stmt->execute([
-            ':listing_id'   => $listingId,
-            ':from'         => $fromOrgId,
-            ':to'           => $toOrgId,
-            ':qty'          => $quantity,
-            ':auec_price'   => $auecUnitPrice,
-            // PDO with native prepared statements (EMULATE_PREPARES=false) sends
-            // PHP false as an empty string which PostgreSQL rejects for boolean
-            // columns. Cast to 't'/'f' PostgreSQL boolean literals.
-            ':pay_credits'  => $payWithCredits ? 't' : 'f',
-            ':pay_auec'     => $payWithAuec ? 't' : 'f',
-            ':notes'        => $notes,
-            ':pending'      => 'pending',
-            ':buyer_op'     => $buyerLocalOpId,
-            ':buyer_handle' => $buyerScHandle,
-        ]);
-        $orderId = (int)$stmt->fetchColumn();
+        $pdo->beginTransaction();
+        try {
+            $stmt = $pdo->prepare(
+                'INSERT INTO collab_trade_orders
+                    (listing_id, from_org_id, to_org_id, quantity, auec_unit_price,
+                     pay_with_credits, pay_with_auec, notes, status,
+                     buyer_local_op_id, buyer_sc_handle, created_at)
+                 VALUES (:listing_id, :from, :to, :qty, :auec_price,
+                         :pay_credits, :pay_auec, :notes, :pending,
+                         :buyer_op, :buyer_handle, NOW())
+                 RETURNING id'
+            );
+            $stmt->execute([
+                ':listing_id'   => $firstItem['listing_id'],
+                ':from'         => $fromOrgId,
+                ':to'           => $toOrgId,
+                ':qty'          => $totalQty,
+                ':auec_price'   => $firstItem['unit_price'],
+                // PDO with native prepared statements (EMULATE_PREPARES=false) sends
+                // PHP false as an empty string which PostgreSQL rejects for boolean
+                // columns. Cast to 't'/'f' PostgreSQL boolean literals.
+                ':pay_credits'  => $payWithCredits ? 't' : 'f',
+                ':pay_auec'     => $payWithAuec ? 't' : 'f',
+                ':notes'        => $notes,
+                ':pending'      => 'pending',
+                ':buyer_op'     => $buyerLocalOpId,
+                ':buyer_handle' => $buyerScHandle,
+            ]);
+            $orderId = (int)$stmt->fetchColumn();
+
+            // Insert the per-item rows with FROZEN snapshots
+            $itemStmt = $pdo->prepare(
+                'INSERT INTO collab_trade_order_items
+                    (order_id, listing_id, asset_ref, asset_snapshot,
+                     quantity, unit_price, created_at)
+                 VALUES (:order_id, :listing_id, :asset_ref, :snapshot,
+                         :qty, :unit_price, NOW())'
+            );
+            foreach ($items as $item) {
+                $itemStmt->execute([
+                    ':order_id'   => $orderId,
+                    ':listing_id' => $item['listing_id'],
+                    ':asset_ref'  => $item['asset_ref'],
+                    ':snapshot'   => json_encode($item['snapshot']),
+                    ':qty'        => $item['quantity'],
+                    ':unit_price' => $item['unit_price'],
+                ]);
+            }
+
+            $pdo->commit();
+        } catch (\Throwable $e) {
+            $pdo->rollBack();
+            throw $e;
+        }
 
         return ['order_id' => $orderId];
     }
@@ -2292,9 +2374,10 @@ class CollabService
      * @param string      $status   New status (pending|approved|receipt_confirmed|completed|cancelled|denied)
      * @param string|null $localOpId Optional local operation id to store
      * @param string|null $scHandle  Optional seller SC handle (set on approve)
+     * @param array|null  $items     Optional per-item confirmed quantities (on approve)
      * @return array{success: bool}
      */
-    public function updateTradeOrderStatus(int $orderId, int $orgId, string $status, ?string $localOpId = null, ?string $scHandle = null): array
+    public function updateTradeOrderStatus(int $orderId, int $orgId, string $status, ?string $localOpId = null, ?string $scHandle = null, ?array $items = null): array
     {
         $validStatuses = ['pending', 'approved', 'receipt_confirmed', 'auec_confirmed', 'completed', 'cancelled', 'denied'];
         if (!in_array($status, $validStatuses, true)) {
@@ -2336,7 +2419,68 @@ class CollabService
         $stmt = $pdo->prepare($sql);
         $stmt->execute($params);
 
+        // Per-item confirmed quantities (seller approval) — validated against
+        // the stored items: each confirmed qty must be > 0 and <= ordered qty.
+        if ($items !== null && is_array($items) && $status === 'approved') {
+            $currentItems = $this->getTradeOrderItems($orderId);
+            $byId = [];
+            foreach ($currentItems as $ci) {
+                $byId[(int)$ci['id']] = $ci;
+            }
+            foreach ($items as $itemUpdate) {
+                $itemId = (int)($itemUpdate['id'] ?? 0);
+                if ($itemId <= 0 || !isset($byId[$itemId])) {
+                    throw new \InvalidArgumentException('collab.errors.trade_items_invalid');
+                }
+                $confirmedQty = (float)($itemUpdate['confirmed_quantity'] ?? 0);
+                if ($confirmedQty <= 0 || $confirmedQty > (float)$byId[$itemId]['quantity']) {
+                    throw new \InvalidArgumentException('collab.errors.trade_items_invalid');
+                }
+                $upd = $pdo->prepare(
+                    'UPDATE collab_trade_order_items
+                     SET confirmed_quantity = :qty, updated_at = NOW()
+                     WHERE id = :id AND order_id = :order_id'
+                );
+                $upd->execute([':qty' => $confirmedQty, ':id' => $itemId, ':order_id' => $orderId]);
+            }
+        }
+
         return ['success' => true];
+    }
+
+    /**
+     * Get the per-item rows of a trade order (id, asset_ref, snapshot,
+     * quantity, confirmed_quantity, unit_price).
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    public function getTradeOrderItems(int $orderId): array
+    {
+        $pdo = $this->collabDb()->getConnection();
+        $stmt = $pdo->prepare(
+            'SELECT id, order_id, listing_id, asset_ref, asset_snapshot,
+                    quantity, confirmed_quantity, unit_price, created_at
+             FROM collab_trade_order_items
+             WHERE order_id = :order_id
+             ORDER BY id ASC'
+        );
+        $stmt->execute([':order_id' => $orderId]);
+        $rows = $stmt->fetchAll();
+
+        return array_map(function (array $row): array {
+            $snapshot = json_decode((string)$row['asset_snapshot'], true);
+            return [
+                'id'                 => (int)$row['id'],
+                'order_id'           => (int)$row['order_id'],
+                'listing_id'         => $row['listing_id'] !== null ? (int)$row['listing_id'] : null,
+                'asset_ref'          => $row['asset_ref'],
+                'asset_snapshot'     => is_array($snapshot) ? $snapshot : [],
+                'quantity'           => (float)$row['quantity'],
+                'confirmed_quantity' => $row['confirmed_quantity'] !== null ? (float)$row['confirmed_quantity'] : null,
+                'unit_price'         => (int)$row['unit_price'],
+                'created_at'         => $row['created_at'],
+            ];
+        }, $rows);
     }
 
     /**
@@ -2502,24 +2646,45 @@ class CollabService
     }
 
     /**
-     * Format a raw trade order row, resolving org names and listing snapshot.
+     * Format a raw trade order row, resolving org names and item snapshots.
+     *
+     * The items array (from collab_trade_order_items) is the source of truth
+     * for cart orders. Legacy order-level fields (asset_snapshot, quantity,
+     * auec_unit_price) are populated from the FIRST item when available,
+     * falling back to the LIVE listing for pre-cart orders with no frozen
+     * snapshot (backward compatibility).
      */
     private function formatTradeOrder(array $row): array
     {
         $buyerOrg  = $this->resolveOrg((int)$row['from_org_id']);
         $sellerOrg = $this->resolveOrg((int)$row['to_org_id']);
 
-        // Fetch the listing snapshot
-        $listing = $this->getTradeListing((int)$row['listing_id']);
+        // Per-item rows (cart model). Empty for pre-cart legacy orders that
+        // were never backfilled — the legacy live-listing fallback covers them.
+        $items = $this->getTradeOrderItems((int)$row['id']);
+
+        // Legacy order-level fields: prefer the FIRST item's frozen snapshot;
+        // fall back to the live listing for legacy orders with empty items.
+        if (count($items) > 0) {
+            $legacySnapshot = $items[0]['asset_snapshot'];
+            $legacyQty = $items[0]['quantity'];
+            $legacyUnitPrice = $items[0]['unit_price'];
+        } else {
+            $listing = $this->getTradeListing((int)$row['listing_id']);
+            $legacySnapshot = $listing['asset_snapshot'] ?? [];
+            $legacyQty = (float)$row['quantity'];
+            $legacyUnitPrice = (int)$row['auec_unit_price'];
+        }
 
         return [
             'id'                 => (int)$row['id'],
             'listing_id'         => (int)$row['listing_id'],
             'buyer_org'          => $buyerOrg,
             'seller_org'         => $sellerOrg,
-            'asset_snapshot'     => $listing['asset_snapshot'] ?? [],
-            'quantity'           => (float)$row['quantity'],
-            'auec_unit_price'    => (int)$row['auec_unit_price'],
+            'items'              => $items,
+            'asset_snapshot'     => $legacySnapshot,
+            'quantity'           => $legacyQty,
+            'auec_unit_price'    => $legacyUnitPrice,
             'pay_with_credits'   => (bool)$row['pay_with_credits'],
             'pay_with_auec'      => (bool)$row['pay_with_auec'],
             'notes'              => $row['notes'],

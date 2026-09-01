@@ -493,4 +493,7 @@ return [
     'collab.errors.trade_quantity_exceeds_available' => 'Requested quantity exceeds available stock.',
     'collab.errors.trade_invalid_status' => 'Invalid order status.',
     'collab.errors.trade_not_authorized' => 'Your organization is not authorized to update this trade order.',
+    'collab.errors.trade_items_required' => 'The order must contain at least one item.',
+    'collab.errors.trade_items_multiple_sellers' => 'All order items must come from the same organization.',
+    'collab.errors.trade_items_invalid' => 'Invalid item quantity in the order confirmation.',
 ];

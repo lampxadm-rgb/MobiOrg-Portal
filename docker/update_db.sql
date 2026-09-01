@@ -63,3 +63,20 @@ ALTER TABLE operations ADD COLUMN IF NOT EXISTS portal_order_id INTEGER;
 -- applied to collab_db on the host via portal/migration/
 -- collab_trade_independent_confirmations.sql.
 -- Included here for documentation completeness.
+
+-- =============================================================================
+-- (2026-08-29) Multi-asset cart model for cross-org trading (container side)
+-- =============================================================================
+-- The buyer's cart is a CROSS_ORG_PURCHASE operation in DRAFT status; cart
+-- items are BUY asset_logs. Adds:
+--   operations.portal_seller_org_id — seller org the cart/order belongs to
+--   asset_logs.item_data           — frozen per-item metadata (JSONB)
+-- Mirror columns on archive.* tables (BackupService copies column lists
+-- dynamically). Full rationale in migration/add_cross_org_cart.sql.
+-- Idempotent.
+ALTER TABLE operations ADD COLUMN IF NOT EXISTS portal_seller_org_id INTEGER;
+COMMENT ON COLUMN operations.portal_seller_org_id IS 'Seller org id (portal registry) for CROSS_ORG_PURCHASE draft carts and orders — one cart per seller org per buyer. NULL for other operation types.';
+ALTER TABLE asset_logs ADD COLUMN IF NOT EXISTS item_data JSONB;
+COMMENT ON COLUMN asset_logs.item_data IS 'Cross-org trading cart item metadata frozen at add-to-cart time. NULL for non-cross-org logs.';
+ALTER TABLE archive.archive_operations ADD COLUMN IF NOT EXISTS portal_seller_org_id INTEGER;
+ALTER TABLE archive.archive_asset_logs ADD COLUMN IF NOT EXISTS item_data JSONB;
